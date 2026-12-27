@@ -1,9 +1,11 @@
 """リポジトリ相対のパス定義。絶対パスはどこにも書かない。"""
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ENGINE_SRC = ROOT / "third_party" / "GPT-SoVITS"
 MODELS = ROOT / "models"
 GSV_MODELS = MODELS / "gpt-sovits"
-LOCAL_DATA = ROOT / "local_data"
+# テストでは本人のデータと混ざらないように保存先を差し替える。
+LOCAL_DATA = Path(os.environ.get("VOICE_STUDIO_DATA") or ROOT / "local_data").resolve()
 CACHE = ROOT / ".cache"

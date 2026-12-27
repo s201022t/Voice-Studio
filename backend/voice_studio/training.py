@@ -30,6 +30,42 @@ def _atomic_save(obj, path: Path) -> None:
     os.replace(tmp, path)
 
 
+class Stopped(Exception):
+    """利用者の停止要求。直前の状態はチェックポイントに保存済み。"""
+
+
+class Checkpoint:
+    """学習の途中状態を1ファイルに原子的に保存する。設定やデータが変わったら使わない。"""
+
+    def __init__(self, path: Path | None, fingerprint: str = "", every_seconds: float = 180, should_stop=lambda: False):
+        self.path, self.fingerprint, self.every, self.should_stop = path, fingerprint, every_seconds, should_stop
+        self.saved_at = time.monotonic()
+
+    def load(self):
+        import torch
+
+        if not self.path or not self.path.is_file():
+            return None
+        try:
+            state = torch.load(self.path, map_location="cpu", weights_only=False)
+        except Exception:  # 壊れた途中状態は捨てて最初から学習する
+            return None
+        return state if state.get("fingerprint") == self.fingerprint else None
+
+    def tick(self, make_state) -> None:
+        stopping = self.should_stop()
+        if self.path and (stopping or time.monotonic() - self.saved_at > self.every):
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_save({"fingerprint": self.fingerprint, **make_state()}, self.path)
+            self.saved_at = time.monotonic()
+        if stopping:
+            raise Stopped()
+
+    def clear(self) -> None:
+        if self.path:
+            self.path.unlink(missing_ok=True)
+
+
 def read_list(list_file: Path) -> list[dict]:
     items = []
     for line in Path(list_file).read_text(encoding="utf-8-sig").splitlines():
@@ -56,7 +92,7 @@ def _generator(hps: dict):
     )
 
 
-def extract_features(items: list[dict], out_dir: Path, log=print) -> list[Path]:
+def extract_features(items: list[dict], out_dir: Path, log=print, check_stop=lambda: None) -> list[Path]:
     """音声と台本から、音素・HuBERT・話者埋め込み・意味トークンを作る。"""
     prepare()
     import librosa
@@ -79,7 +115,9 @@ def extract_features(items: list[dict], out_dir: Path, log=print) -> list[Path]:
     vq = vq.eval().to(device)
 
     outputs = []
-    for item in items:
+    for index, item in enumerate(items, 1):
+        check_stop()
+        log({"stage": "features", "step": index, "steps": len(items)})
         target = out_dir / (item["wav"].stem + ".pt")
         outputs.append(target)
         if target.is_file():
@@ -111,7 +149,6 @@ def extract_features(items: list[dict], out_dir: Path, log=print) -> list[Path]:
             },
             target,
         )
-    log({"stage": "features", "clips": len(outputs)})
     del hubert, vq, speaker
     gc.collect()
     if device == "cuda":
@@ -134,9 +171,17 @@ class _Batches:
         picked, self.queue = self.queue[: self.batch_size], self.queue[self.batch_size :]
         return [torch.load(path, map_location="cpu", weights_only=True) for path in picked]
 
+    def state(self) -> dict:
+        return {"queue": [p.name for p in self.queue], "random": self.random.getstate()}
+
+    def restore(self, state: dict) -> None:
+        by_name = {p.name: p for p in self.features}
+        self.queue = [by_name[n] for n in state["queue"] if n in by_name]
+        self.random.setstate(state["random"])
+
 
 def fit_sovits(features: list[Path], out_path: Path, steps: int, batch_size: int = 1, max_seconds: float = 1e9,
-               lr: float = 1e-4, log=print) -> dict:
+               lr: float = 1e-4, log=print, checkpoint: Checkpoint | None = None) -> dict:
     prepare()
     import torch
     import torch.nn.functional as F
@@ -164,16 +209,30 @@ def fit_sovits(features: list[Path], out_path: Path, steps: int, batch_size: int
     options = {"betas": tuple(t["betas"]), "eps": t["eps"], "fused": True}
     optim_g = torch.optim.AdamW([{"params": base, "lr": lr}, {"params": slow, "lr": lr * t["text_low_lr_rate"]}], **options)
     optim_d = torch.optim.AdamW(net_d.parameters(), lr=lr, **options)
-    scaler = torch.amp.GradScaler("cuda")
+    scaler = torch.amp.GradScaler("cuda", init_scale=128)  # 既定の65536では最初の約9ステップの更新が飛ばされる（実測）
     # 専用VRAMを超えると共有メモリへあふれて数倍遅くなる。上限を設け、超えそうならキャッシュを解放させる。
     free, whole = torch.cuda.mem_get_info()
     torch.cuda.set_per_process_memory_fraction(min(1.0, (free + torch.cuda.memory_reserved()) * 0.97 / whole))
     batches = _Batches(features, batch_size)
     hop, segment = d["hop_length"], t["segment_size"]
-    history, started = [], time.perf_counter()
+    checkpoint = checkpoint or Checkpoint(None)
+    history, first = [], 1
+    resumed = checkpoint.load()
+    if resumed:
+        net_g.load_state_dict(resumed["g"])
+        net_d.load_state_dict(resumed["d"])
+        optim_g.load_state_dict(resumed["optim_g"])
+        optim_d.load_state_dict(resumed["optim_d"])
+        scaler.load_state_dict(resumed["scaler"])
+        batches.restore(resumed["batches"])
+        history, first = resumed["history"], resumed["step"] + 1
+        log({"stage": "sovits", "step": first - 1, "steps": steps, "resumed": True})
+        del resumed
+        gc.collect()
+    started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats()
 
-    for step in range(1, steps + 1):
+    for step in range(first, steps + 1):
         rows = []
         for item in batches.next():
             wav = item["wav"].float()[None] / 32768.0
@@ -222,15 +281,20 @@ def fit_sovits(features: list[Path], out_path: Path, steps: int, batch_size: int
         loss_g = loss_gen + feature_loss(fmap_r, fmap_g) + loss_mel + kl_ssl + loss_kl
         scaler.scale(loss_g).backward()
         scaler.step(optim_g)
+        scale = scaler.get_scale()
         scaler.update()
+        skipped = scaler.get_scale() < scale  # 勾配があふれた回は更新が飛ばされる
         optim_g.zero_grad(set_to_none=True)
         net_d.requires_grad_(True)
 
         if not torch.isfinite(loss_mel):
             raise FloatingPointError("SoVITS学習が発散しました。")
-        history.append({"mel": loss_mel.item(), "kl": loss_kl.item(), "g": loss_g.item(), "d": loss_d_value})
+        history.append({"mel": loss_mel.item(), "kl": loss_kl.item(), "g": loss_g.item(), "d": loss_d_value, "skipped": skipped})
         if step % 20 == 0 or step == 1:
-            log({"stage": "sovits", "step": step, "sec": round(time.perf_counter() - started, 1), **{k: round(v, 3) for k, v in history[-1].items()}})
+            log({"stage": "sovits", "step": step, "steps": steps, "ran": step - first + 1, "sec": round(time.perf_counter() - started, 1), **{k: round(v, 3) for k, v in history[-1].items() if k != "skipped"}})
+        checkpoint.tick(lambda: {"g": net_g.state_dict(), "d": net_d.state_dict(), "optim_g": optim_g.state_dict(),
+                                 "optim_d": optim_d.state_dict(), "scaler": scaler.state_dict(), "batches": batches.state(),
+                                 "history": history, "step": step})
         if time.perf_counter() - started > max_seconds:
             break
 
@@ -242,17 +306,18 @@ def fit_sovits(features: list[Path], out_path: Path, steps: int, batch_size: int
     my_save2({"weight": {k: v.half().cpu() for k, v in state.items() if "enc_q" not in k}, "config": hps, "info": f"{len(history)}steps"},
              str(tmp), VERSION)
     os.replace(tmp, out_path)
-    result = {"steps": len(history), "seconds": round(seconds, 1), "sec_per_step": round(seconds / len(history), 3),
+    result = {"steps": len(history), "seconds": round(seconds, 1), "sec_per_step": round(seconds / max(1, len(history) - first + 1), 3),
               "peak_vram_mb": round(torch.cuda.max_memory_allocated() / 1e6),
               "peak_vram_reserved_mb": round(torch.cuda.max_memory_reserved() / 1e6),
-              "max_weight_change": changed, "history": history}
+              "max_weight_change": changed, "skipped_updates": sum(h["skipped"] for h in history), "history": history}
     del net_g, net_d, optim_g, optim_d
     gc.collect()
     torch.cuda.empty_cache()
     return result
 
 
-def fit_gpt(features: list[Path], out_path: Path, steps: int, accumulate: int = 4, max_seconds: float = 1e9, log=print) -> dict:
+def fit_gpt(features: list[Path], out_path: Path, steps: int, accumulate: int = 4, max_seconds: float = 1e9, log=print,
+            checkpoint: Checkpoint | None = None) -> dict:
     """1ステップ = accumulate文ぶんの勾配をためて1回更新。"""
     prepare()
     import torch
@@ -268,11 +333,24 @@ def fit_gpt(features: list[Path], out_path: Path, steps: int, accumulate: int = 
     names = [[name for name, _ in model.named_parameters()]]
     optim = ScaledAdam(model.parameters(), lr=0.002, betas=(0.9, 0.95), clipping_scale=2.0, parameters_names=names,
                        show_dominant_parameters=False, clipping_update_period=1000)
-    scaler = torch.amp.GradScaler("cuda")
+    scaler = torch.amp.GradScaler("cuda", init_scale=64)  # 既定値では最初の10ステップの更新が飛ばされる（実測）
     batches = _Batches(features, 1)
-    history, started = [], time.perf_counter()
+    checkpoint = checkpoint or Checkpoint(None)
+    history, first = [], 1
+    resumed = checkpoint.load()
+    if resumed:
+        model.load_state_dict(resumed["model"])
+        optim.load_state_dict(resumed["optim"])
+        scaler.load_state_dict(resumed["scaler"])
+        batches.restore(resumed["batches"])
+        history, first = resumed["history"], resumed["step"] + 1
+        log({"stage": "gpt", "step": first - 1, "steps": steps, "resumed": True})
+        del resumed
+        gc.collect()
+    started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats()
-    for step in range(1, steps + 1):
+    skipped = 0
+    for step in range(first, steps + 1):
         total = tokens = 0.0
         for _ in range(accumulate):
             item = batches.next()[0]
@@ -287,21 +365,25 @@ def fit_gpt(features: list[Path], out_path: Path, steps: int, accumulate: int = 
         if not np.isfinite(total):
             raise FloatingPointError("GPT学習が発散しました。")
         scaler.step(optim)
+        scale = scaler.get_scale()
         scaler.update()
+        skipped += scaler.get_scale() < scale
         optim.zero_grad(set_to_none=True)
         history.append(total / tokens)
         if step % 10 == 0 or step == 1:
-            log({"stage": "gpt", "step": step, "sec": round(time.perf_counter() - started, 1), "loss_per_token": round(history[-1], 4)})
+            log({"stage": "gpt", "step": step, "steps": steps, "ran": step - first + 1, "sec": round(time.perf_counter() - started, 1), "loss_per_token": round(history[-1], 4)})
+        checkpoint.tick(lambda: {"model": model.state_dict(), "optim": optim.state_dict(), "scaler": scaler.state_dict(),
+                                 "batches": batches.state(), "history": history, "step": step})
         if time.perf_counter() - started > max_seconds:
             break
     seconds = time.perf_counter() - started
     changed = float((model.ar_predict_layer.weight.detach().float().cpu() - before).abs().max())
     out_path.parent.mkdir(parents=True, exist_ok=True)
     _atomic_save({"weight": {f"model.{k}": v.half().cpu() for k, v in model.state_dict().items()}, "config": base["config"], "info": f"{len(history)}steps"}, out_path)
-    result = {"steps": len(history), "seconds": round(seconds, 1), "sec_per_step": round(seconds / len(history), 3),
+    result = {"steps": len(history), "seconds": round(seconds, 1), "sec_per_step": round(seconds / max(1, len(history) - first + 1), 3),
               "peak_vram_mb": round(torch.cuda.max_memory_allocated() / 1e6),
               "peak_vram_reserved_mb": round(torch.cuda.max_memory_reserved() / 1e6),
-              "max_weight_change": changed, "history": history}
+              "max_weight_change": changed, "skipped_updates": skipped, "last_scale": scaler.get_scale(), "history": history}
     del model, module, optim
     gc.collect()
     torch.cuda.empty_cache()

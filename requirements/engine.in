@@ -30,3 +30,6 @@ av>=11
 faster-whisper
 jiwer
 pandas
+# 画面用のローカルサーバー
+fastapi
+uvicorn

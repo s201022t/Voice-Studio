@@ -43,7 +43,9 @@ def _kana(text: str) -> str:
     """表記ゆれ（漢字/かな）を誤りに数えないよう、読みに変換して比較する。"""
     import pyopenjtalk
 
-    text = re.sub(r"[^\w]", "", unicodedata.normalize("NFKC", text))
+    text = unicodedata.normalize("NFKC", text).replace("%", "パーセント")
+    text = re.sub(r"(?<=\d)\.(?=\d)", "点", text)
+    text = re.sub(r"[^\w]", "", text)
     return re.sub(r"[^ァ-ヶー]", "", pyopenjtalk.g2p(text, kana=True)) if text else ""
 
 
@@ -51,7 +53,7 @@ def _english_words(text: str) -> list[str]:
     """ASRが数を「3.30」「1,200」のように書いても、読みが同じなら誤りに数えない。"""
     import inflect
 
-    text = unicodedata.normalize("NFKC", text).lower()
+    text = unicodedata.normalize("NFKC", text).lower().replace("%", " percent ")
     text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
     words = inflect.engine().number_to_words
     text = re.sub(r"\d+", lambda m: f" {words(m.group(), andword='')} ", text)
