@@ -3,7 +3,7 @@ import { api, post, type Clip, type Language, type State } from "./api";
 import { Recorder } from "./recorder";
 import { Training } from "./Training";
 
-const TARGET_SECONDS = 15 * 60;
+const TARGET_SECONDS = 12 * 60;
 const minutes = (seconds: number) => `${Math.floor(seconds / 60)}分${String(Math.floor(seconds % 60)).padStart(2, "0")}秒`;
 
 export function Learn({ state, refresh, visible }: { state: State; refresh: () => Promise<void>; visible: boolean }) {
@@ -38,7 +38,7 @@ export function Learn({ state, refresh, visible }: { state: State; refresh: () =
       const at = (from + i) % list.length;
       if (!recorded.has(list[at]) && list[at] !== skip) return at;
     }
-    return from;
+    return Math.min(from, Math.max(0, list.length - 1));
   }, [recorded]);
 
   useEffect(() => {
@@ -213,7 +213,7 @@ export function Learn({ state, refresh, visible }: { state: State; refresh: () =
 
       <aside>
         <h2>採用した録音</h2>
-        <p className="amount">{minutes(seconds("ja"))}<span className="muted">　目安 15分</span></p>
+        <p className="amount">{minutes(seconds("ja"))}<span className="muted">　目安 12分</span></p>
         <progress max={TARGET_SECONDS} value={Math.min(TARGET_SECONDS, seconds("ja"))} aria-label="日本語の録音時間" />
         <p className="muted">日本語 {state.clips.filter((c) => c.language === "ja").length}文、英語 {state.clips.filter((c) => c.language === "en").length}文（{minutes(seconds("en"))}）</p>
         <Training state={state} refresh={refresh} />

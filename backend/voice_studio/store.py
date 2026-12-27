@@ -135,4 +135,13 @@ class Store:
     def active_profile(self) -> dict | None:
         with self.db() as db:
             row = db.execute("SELECT * FROM profiles WHERE active=1").fetchone()
-        return {"id": row["id"], "created": row["created"], **json.loads(row["data"])} if row else None
+        if not row:
+            return None
+        data = json.loads(row["data"])
+        shared = {k: data[k] for k in ("reference", "reference_text", "reference_language") if k in data}
+        data["voices"] = {lang: {"options": {}, **shared, **voice} for lang, voice in data["voices"].items()}
+        return {"id": row["id"], "created": row["created"], **data}
+
+    def update_profile(self, profile_id: str, data: dict) -> None:
+        with self.db() as db:
+            db.execute("UPDATE profiles SET data=? WHERE id=?", (json.dumps(data, ensure_ascii=False), profile_id))

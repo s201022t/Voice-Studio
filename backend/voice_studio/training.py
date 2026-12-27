@@ -181,7 +181,7 @@ class _Batches:
 
 
 def fit_sovits(features: list[Path], out_path: Path, steps: int, batch_size: int = 1, max_seconds: float = 1e9,
-               lr: float = 1e-4, log=print, checkpoint: Checkpoint | None = None) -> dict:
+               lr: float = 1e-4, log=print, checkpoint: Checkpoint | None = None, snapshots: dict[int, Path] | None = None) -> dict:
     prepare()
     import torch
     import torch.nn.functional as F
@@ -229,6 +229,14 @@ def fit_sovits(features: list[Path], out_path: Path, steps: int, batch_size: int
         log({"stage": "sovits", "step": first - 1, "steps": steps, "resumed": True})
         del resumed
         gc.collect()
+
+    def export(path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        weight = {k: v.half().cpu() for k, v in net_g.state_dict().items() if "enc_q" not in k}
+        my_save2({"weight": weight, "config": hps, "info": f"{len(history)}steps"}, str(tmp), VERSION)
+        os.replace(tmp, path)
+
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats()
 
@@ -295,17 +303,15 @@ def fit_sovits(features: list[Path], out_path: Path, steps: int, batch_size: int
         checkpoint.tick(lambda: {"g": net_g.state_dict(), "d": net_d.state_dict(), "optim_g": optim_g.state_dict(),
                                  "optim_d": optim_d.state_dict(), "scaler": scaler.state_dict(), "batches": batches.state(),
                                  "history": history, "step": step})
+        if step in (snapshots or {}):
+            export(snapshots[step])
         if time.perf_counter() - started > max_seconds:
             break
 
     seconds = time.perf_counter() - started
     state = net_g.state_dict()
     changed = max(float((state[k].float().cpu() - v).abs().max()) for k, v in before.items())
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out_path.with_suffix(".tmp")
-    my_save2({"weight": {k: v.half().cpu() for k, v in state.items() if "enc_q" not in k}, "config": hps, "info": f"{len(history)}steps"},
-             str(tmp), VERSION)
-    os.replace(tmp, out_path)
+    export(out_path)
     result = {"steps": len(history), "seconds": round(seconds, 1), "sec_per_step": round(seconds / max(1, len(history) - first + 1), 3),
               "peak_vram_mb": round(torch.cuda.max_memory_allocated() / 1e6),
               "peak_vram_reserved_mb": round(torch.cuda.max_memory_reserved() / 1e6),
@@ -317,7 +323,7 @@ def fit_sovits(features: list[Path], out_path: Path, steps: int, batch_size: int
 
 
 def fit_gpt(features: list[Path], out_path: Path, steps: int, accumulate: int = 4, max_seconds: float = 1e9, log=print,
-            checkpoint: Checkpoint | None = None) -> dict:
+            checkpoint: Checkpoint | None = None, snapshots: dict[int, Path] | None = None) -> dict:
     """1ステップ = accumulate文ぶんの勾配をためて1回更新。"""
     prepare()
     import torch
@@ -349,6 +355,12 @@ def fit_gpt(features: list[Path], out_path: Path, steps: int, accumulate: int = 
         gc.collect()
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats()
+
+    def export(path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        weight = {f"model.{k}": v.half().cpu() for k, v in model.state_dict().items()}
+        _atomic_save({"weight": weight, "config": base["config"], "info": f"{len(history)}steps"}, path)
+
     skipped = 0
     for step in range(first, steps + 1):
         total = tokens = 0.0
@@ -374,12 +386,13 @@ def fit_gpt(features: list[Path], out_path: Path, steps: int, accumulate: int = 
             log({"stage": "gpt", "step": step, "steps": steps, "ran": step - first + 1, "sec": round(time.perf_counter() - started, 1), "loss_per_token": round(history[-1], 4)})
         checkpoint.tick(lambda: {"model": model.state_dict(), "optim": optim.state_dict(), "scaler": scaler.state_dict(),
                                  "batches": batches.state(), "history": history, "step": step})
+        if step in (snapshots or {}):
+            export(snapshots[step])
         if time.perf_counter() - started > max_seconds:
             break
     seconds = time.perf_counter() - started
     changed = float((model.ar_predict_layer.weight.detach().float().cpu() - before).abs().max())
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_save({"weight": {f"model.{k}": v.half().cpu() for k, v in model.state_dict().items()}, "config": base["config"], "info": f"{len(history)}steps"}, out_path)
+    export(out_path)
     result = {"steps": len(history), "seconds": round(seconds, 1), "sec_per_step": round(seconds / max(1, len(history) - first + 1), 3),
               "peak_vram_mb": round(torch.cuda.max_memory_allocated() / 1e6),
               "peak_vram_reserved_mb": round(torch.cuda.max_memory_reserved() / 1e6),

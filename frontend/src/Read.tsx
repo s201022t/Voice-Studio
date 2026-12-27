@@ -82,8 +82,8 @@ export function Read({ state, openLearn, visible }: { state: State; openLearn: (
           : <button className="primary" disabled={!text.trim() || text.length > LIMIT || training} onClick={generate}>音声を生成</button>}
         <span className="muted" aria-live="polite">
           {running
-            ? `${speech.engine === "loading" ? "音声エンジンを準備しています（1～3分）" : "生成しています"}　${elapsed}秒`
-            : training ? "学習中は生成できません" : speech?.status === "canceled" ? "取り消しました" : state.engine === "loading" ? "音声エンジンを準備しています（1～3分）。先に文章を入力できます" : <><kbd>Ctrl</kbd> + <kbd>Enter</kbd> でも生成できます</>}
+            ? `${speech.engine === "loading" ? "音声エンジンを準備しています（1～5分）" : "生成しています"}　${elapsed}秒`
+            : training ? "学習中は生成できません" : speech?.status === "canceled" ? "取り消しました" : state.engine === "loading" ? "音声エンジンを準備しています（1～5分）。先に文章を入力できます" : <><kbd>Ctrl</kbd> + <kbd>Enter</kbd> でも生成できます</>}
         </span>
       </div>
       {error && <p className="notice error" role="alert">{error}</p>}
@@ -92,6 +92,12 @@ export function Read({ state, openLearn, visible }: { state: State; openLearn: (
           <audio ref={audio} controls src={`/api/speech/${speech.id}/audio`} />
           <a className="button" href={`/api/speech/${speech.id}/audio`} download={`voice-${speech.language}-${new Date(speech.started * 1000).toISOString().slice(0, 19).replace(/[T:]/g, "-")}.wav`}>WAVを保存</a>
           <p className="muted" lang={speech.language}>{speech.text.length > 80 ? `${speech.text.slice(0, 80)}…` : speech.text}</p>
+          {!!speech.doubtful?.length && (
+            <div className="notice warning">
+              <p>うまく読めていない可能性がある文があります。言い回しや漢字を変えると直ることがあります。</p>
+              <ul>{speech.doubtful.map((s, i) => <li key={i}>{s}</li>)}</ul>
+            </div>
+          )}
         </div>
       )}
     </div>

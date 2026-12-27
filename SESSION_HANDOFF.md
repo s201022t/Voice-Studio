@@ -1,25 +1,29 @@
-# Handoff（2026-12-27）
+# Handoff（2026-12-28）
 ## 状態
-V2の画面とローカルサーバーが動く。録音から学習、日英の読み上げまで、合成音声を仮の話者にして画面から通した。本人の録音はまだない。
+V3が動く。本人の録音196件で学習し、自動改善で選んだ声をアプリに入れてある（GPTは学習前、SoVITSは学習後）。本人の聞き比べの回答待ち。回答が済むまで品質合格としない。
 
 ## 構成
 - `Voice Studio.cmd` → `start.ps1` → `python -m voice_studio.server`（127.0.0.1:8765）。画面は `frontend/`（React、`npm run build` で `dist/`）。
-- `store.py` SQLite（clips / jobs / profiles）。`recording.py` 切り詰めと検査。`manager.py` 生成と学習の排他、停止、再開。
-- `worker_train.py` 学習の1段ごとに1プロセス。段の結果は `local_data/jobs/<id>/<段>.json`、途中状態は `<段>.resume`。
+- `store.py` SQLite（clips / jobs / profiles）。`recording.py` 切り詰め、検査、ハム音の除去。`manager.py` 生成と学習の排他、停止、再開、聞き比べ。
+- `worker_train.py` 学習の1段ごとに1プロセス（check→features→gpt→sovits→optimize）。段の結果は `local_data/jobs/<id>/<段>.json`、途中状態は `<段>.resume`。
+- `optimize.py` 自動改善。重みの組み合わせ×参照音声×推論設定を検証文で比べる。測定は1件ずつ `optimize.state.json` に残る。
 - `worker_synth.py` 生成用の常駐プロセス。言語ごとに使う重みを切り替える。
-- `gsv_runtime.py` 生成。`training.py` 特徴抽出と重み更新。`metrics.py` 自動評価。`lang_segmenter.py` 日英の分割。
-- `scripts/v1/` V1の検証用。`scripts/test_resume.py` 停止と再開の実モデルテスト。`scripts/models.json` 取得物の固定リビジョンとハッシュ。
+- `gsv_runtime.py` 1文ずつ生成し、`speech_check.py` で声が出ているかを調べ、だめなら種を変えて作り直す。
+- `training.py` 特徴抽出と重み更新。`metrics.py` 自動評価。`lang_segmenter.py` 日英の分割。
+- `scripts/test_logic.py` 論理テスト（モデル不要）。`scripts/test_speech.py` 新しい文での読み違いと途切れの測定。`scripts/test_resume.py` 停止と再開の実モデルテスト。
 - `third_party/`、`models/`、`local_data/`、`.cache/` はGit管理外。
 
 ## 注意
+- 開発中の確認は、本人がアプリを使っていないときに行う。`VOICE_STUDIO_DATA` と `VOICE_STUDIO_PORT` で保存先とポートを分け、本人のデータ（`local_data/`）と混ぜない。
+- `local_data/studio.before-v3.sqlite3` はV3の声を入れる前の控え。以前の声も `profiles` に残っている。
+- `.cache/dev` の `models` と `third_party` は実フォルダへのジャンクション。消すときは先に `rmdir` で外す。
 - pipのキャッシュとTEMPは必ず作業フォルダ内（`.cache`）に置く。システムドライブの空きが少ない。
 - numpyは2未満、torchは2.7.1+cu126に固定。依存を足すときは `-c requirements/constraints.txt` を付ける。
-- モデルの読み込みに約1～2分かかる。読み上げ画面を開いた時点で準備を始める。
-- 検証では環境変数 `VOICE_STUDIO_DATA` で保存先を分け、本人のデータ（`local_data/`）と混ぜない。
+- モデルの読み込みに1～5分かかる（HDDのため、初回が遅い）。
 - このPCのレジストリでは `.js` が `text/plain` になっている。サーバー側で種別を固定している。
 - 生成、学習、音声認識を同時に動かさない（RAM 8GB、VRAM 4GB）。
 - PowerShell 5.1用の日本語入り.ps1はBOM付きUTF-8で保存する。
 
 ## 次
-V3: 放置中の自動改善、一致確認の高速化、A/B試聴。
-本人の録音がないため、本人の声の品質評価はBLOCKED。本人はまず日本語を約15分録音する（docs/RECORDING.md）。
+V4: 通信を遮断した状態での生成、新規フォルダでの `setup.ps1`、受入テスト（docs/ACCEPTANCE.md）の残り。
+漢字の読みは辞書しだいで外れる（例:「一日中家で」が「いちにちじゅうかで」）。直し方の案内か、読みの指定を検討する。

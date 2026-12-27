@@ -1,6 +1,7 @@
 """生成ワーカーと学習ジョブを1台のGPUで共存させる管理役。同時には動かさない。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import queue
@@ -166,15 +167,16 @@ class Manager:
                 raise Busy("別の文章を生成中です。")
             request_id = uuid.uuid4().hex
             entry = self.requests[request_id] = {"id": request_id, "status": "running", "text": text, "language": language, "started": time.time(), "error": None}
-        payload = {"id": request_id, "text": text, "language": language, "ref": str(self.store.root / profile["reference"]),
-                   "ref_text": profile["reference_text"], "ref_language": profile["reference_language"],
+        voice = profile["voices"][language]
+        payload = {"id": request_id, "text": text, "language": language, "ref": str(self.store.root / voice["reference"]),
+                   "ref_text": voice["reference_text"], "ref_language": voice["reference_language"], "options": voice["options"],
                    **self._voice(profile, language), "out": str(self.store.root / "outputs" / f"{request_id}.wav")}
 
         def work():
             try:
                 reply = self.synth.run(payload, profile)
                 if entry["status"] == "running":
-                    entry.update(status="done", seconds=round(reply["seconds"], 2), synth_seconds=reply["synth_seconds"])
+                    entry.update(status="done", seconds=round(reply["seconds"], 2), synth_seconds=reply["synth_seconds"], doubtful=reply["doubtful"])
             except Busy:
                 entry.update(status="canceled")
                 self.warm()  # 取り消しで止めたエンジンを次に備えて読み込み直す
@@ -203,7 +205,8 @@ class Manager:
                     raise Busy("再開できる学習がありません。")
             else:
                 job = self.store.create_job(params)
-            (self.store.root / "jobs" / job["id"] / "stop").unlink(missing_ok=True)
+            for name in ("stop", "finish"):
+                (self.store.root / "jobs" / job["id"] / name).unlink(missing_ok=True)
             self.store.update_job(job["id"], status="running", error=None)
             self.synth.stop()
         threading.Thread(target=self._train, args=(job["id"],), daemon=True).start()
@@ -214,6 +217,47 @@ class Manager:
         if job and job["status"] in ACTIVE:
             (self.store.root / "jobs" / job["id"] / "stop").touch()
             self.store.update_job(job["id"], status="stopping")
+
+    def finish_training(self) -> None:
+        """自動改善を切り上げ、ここまでで一番良い声で仕上げる。"""
+        job = self.store.job()
+        if job and job["status"] == "running" and job["progress"].get("stage") == "optimize":
+            (self.store.root / "jobs" / job["id"] / "finish").touch()
+
+    # --- 聞き比べ ---
+    def _trial(self, name: str) -> tuple[dict, dict, bool]:
+        profile = self.store.active_profile()
+        trial = (profile or {}).get("comparison", {}).get(name)
+        if not trial:
+            raise KeyError(name)
+        # どちらがAかは文ごとに変え、画面には伝えない。
+        names = [n for n in profile["comparison"] if n[:2] == name[:2]]
+        names.sort(key=lambda n: hashlib.sha256(f"{profile['id']}{n}".encode()).digest())
+        flipped = names.index(name) < len(names) // 2  # 半分ずつ入れ替え、位置の偏りをなくす
+        return profile, trial, flipped
+
+    def trial_audio(self, name: str, side: str):
+        _, trial, flipped = self._trial(name)
+        return self.store.root / trial["rival" if (side == "b") != flipped else "chosen"]
+
+    def vote(self, name: str, choice: str) -> None:
+        with self.guard:
+            profile, _, flipped = self._trial(name)
+            picked = "same" if choice == "same" else "rival" if (choice == "b") != flipped else "chosen"
+            profile["votes"][name] = picked
+            self.store.update_profile(profile.pop("id"), profile)
+
+    def swap_voice(self, language: str) -> None:
+        """聞き比べで好まれたほうを使う声にする。"""
+        with self.guard:
+            profile = self.store.active_profile()
+            profile["voices"][language], profile["rivals"][language] = profile["rivals"][language], profile["voices"][language]
+            for name, trial in profile["comparison"].items():
+                if name.startswith(language):
+                    trial["chosen"], trial["rival"] = trial["rival"], trial["chosen"]
+                    vote = profile["votes"].get(name)
+                    profile["votes"][name] = {"chosen": "rival", "rival": "chosen"}.get(vote, vote)
+            self.store.update_profile(profile.pop("id"), profile)
 
     def _train(self, job_id: str) -> None:
         folder = self.store.root / "jobs" / job_id
@@ -230,7 +274,7 @@ class Manager:
                 for line in process.stdout:
                     row = json.loads(line)
                     error = row.get("error", error)
-                    if "step" in row:
+                    if "stage" in row:
                         self.store.update_job(job_id, progress={**base, **row})
                 code = process.wait()
             self.training = None

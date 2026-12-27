@@ -59,6 +59,11 @@ async def busy(_: Request, exc: Busy):
     return JSONResponse({"detail": str(exc)}, 409)
 
 
+@app.exception_handler(KeyError)
+async def missing(_: Request, exc: KeyError):
+    return JSONResponse({"detail": "見つかりません。画面を読み込み直してください。"}, 404)
+
+
 def script(language: str) -> list[str]:
     path = Path(__file__).parent / "data" / f"script_{language}.txt"
     return [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -68,6 +73,22 @@ def view(clip: dict) -> dict:
     return {k: clip[k] for k in ("id", "sentence", "language", "seconds", "issues", "accepted", "asr")} | {"mismatch": (clip["asr_error"] or 0) > ASR_LIMIT}
 
 
+def comparison(profile: dict) -> dict:
+    """聞き比べの進み具合。どちらがどちらかは、その言語の全文に答えるまで返さない。"""
+    result = {}
+    for language in ("ja", "en"):
+        names = [n for n in profile.get("comparison", {}) if n.startswith(language)]
+        votes = [profile["votes"].get(n) for n in names]
+        if names:
+            done = all(votes)
+            result[language] = {
+                "trials": [{"id": n, "text": profile["comparison"][n]["text"], "answered": bool(v)} for n, v in zip(names, votes)],
+                "result": {k: votes.count(k) for k in ("chosen", "rival", "same")} if done else None,
+                "rival_variant": profile["rivals"][language]["variant"] if done else None,
+            }
+    return result
+
+
 @app.get("/api/state")
 def state():
     job, profile = store.job(), store.active_profile()
@@ -75,7 +96,9 @@ def state():
     return {
         "clips": [view(c) for c in clips if c["accepted"]],
         "job": job and {k: job[k] for k in ("id", "status", "progress", "error", "created", "updated")},
-        "profile": profile and {k: profile.get(k) for k in ("id", "created", "metrics", "clips", "seconds", "held_out_target")} | {"variants": {k: v["variant"] for k, v in profile["voices"].items()}},
+        "profile": profile and {k: profile.get(k) for k in ("id", "created", "clips", "seconds")} | {
+            "metrics": (profile["metrics"].get("test") if "test" in profile["metrics"] else None),
+            "variants": {k: v["variant"] for k, v in profile["voices"].items()}, "comparison": comparison(profile)},
         "engine": manager.synth.state,
     }
 
@@ -136,11 +159,17 @@ def delete(clip_id: str):
     return {"ok": True}
 
 
+class TrainingRequest(BaseModel):
+    minutes: int = 120
+
+
 @app.post("/api/training/start")
-def start():
+def start(body: TrainingRequest):
+    if body.minutes not in (30, 120, 360):
+        raise HTTPException(400, "調整にかける時間を選んでください。")
     if len(store.clips(accepted_only=True)) < 12:
         raise HTTPException(400, "採用済みの録音が12文以上になると学習を始められます。")
-    return manager.start_training({})
+    return manager.start_training({"optimize_minutes": body.minutes})
 
 
 @app.post("/api/training/resume")
@@ -151,6 +180,40 @@ def resume():
 @app.post("/api/training/stop")
 def stop():
     manager.stop_training()
+    return {"ok": True}
+
+
+@app.post("/api/training/finish")
+def finish():
+    manager.finish_training()
+    return {"ok": True}
+
+
+@app.get("/api/compare/{trial}/{side}")
+def compare_audio(trial: str, side: str):
+    if side not in ("a", "b"):
+        raise HTTPException(404)
+    return FileResponse(manager.trial_audio(trial, side), media_type="audio/wav")
+
+
+class Vote(BaseModel):
+    choice: str
+
+
+@app.post("/api/compare/{trial}")
+def compare_vote(trial: str, body: Vote):
+    if body.choice not in ("a", "b", "same"):
+        raise HTTPException(400, "A、B、同じのどれかを選んでください。")
+    manager.vote(trial, body.choice)
+    return {"ok": True}
+
+
+@app.post("/api/voices/{language}/swap")
+def swap(language: str):
+    profile = store.active_profile()
+    if not profile or not comparison(profile).get(language, {}).get("result"):
+        raise HTTPException(400, "先に聞き比べを終えてください。")
+    manager.swap_voice(language)
     return {"ok": True}
 
 

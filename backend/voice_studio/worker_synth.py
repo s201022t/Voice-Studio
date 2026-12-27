@@ -39,7 +39,7 @@ def main() -> None:
             temporary = target.with_suffix(".part")
             sf.write(temporary, audio, rate, format="WAV", subtype="PCM_16")
             os.replace(temporary, target)
-            reply(event="done", id=job["id"], seconds=len(audio) / rate, synth_seconds=round(seconds, 2))
+            reply(event="done", id=job["id"], seconds=len(audio) / rate, synth_seconds=round(seconds, 2), doubtful=synth.doubtful)
         except torch.cuda.OutOfMemoryError:
             torch.cuda.empty_cache()
             reply(event="error", id=job["id"], error="GPUメモリが足りません。他のアプリを閉じるか、文章を短くしてください。")

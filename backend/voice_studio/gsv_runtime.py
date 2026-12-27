@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import speech_check
 from .paths import CACHE, ENGINE_SRC, GSV_MODELS
 
 VERSION = "v2ProPlus"
@@ -23,6 +24,10 @@ S2D_BASE = GSV_MODELS / "v2Pro" / "s2Dv2ProPlus.pth"
 SV_BASE = GSV_MODELS / "sv" / "pretrained_eres2netv2w24s4ep4.ckpt"
 HUBERT = GSV_MODELS / "chinese-hubert-base"
 LANGUAGES = {"ja": "ja", "en": "en"}
+
+# 声が出ないまま終わることが約7%ある。検査で見つけたら種を変えて作り直す。
+SEEDS = (1234, 7, 21, 42)
+PAUSE_SEC = 0.25
 
 _ready = False
 
@@ -97,27 +102,51 @@ class Synthesizer:
         )
         self.tts = tts_module.TTS(config)
 
-    def synthesize(self, text: str, language: str, ref_wav: Path, ref_text: str, ref_language: str, **options):
+    def synthesize(self, text: str, language: str, ref_wav: Path, ref_text: str, ref_language: str, check: bool = True, **options):
         if language not in LANGUAGES or ref_language not in LANGUAGES:
             raise ValueError("対応言語は日本語(ja)と英語(en)のみです。")
         if not text.strip():
             raise ValueError("読み上げる文を入力してください。")
         request = {
-            "text": text,
             "text_lang": LANGUAGES[language],
             "ref_audio_path": str(ref_wav),
             "prompt_text": ref_text,
             "prompt_lang": LANGUAGES[ref_language],
-            "text_split_method": "cut4" if language == "en" else "cut3",
+            "text_split_method": "cut0",
             "batch_size": 1,
-            "seed": 1234,
             **options,
         }
-        started = time.perf_counter()
+        seeds = [options["seed"]] if "seed" in options else list(SEEDS)
+        if check and "seed" in options:
+            seeds += [seed for seed in SEEDS if seed != options["seed"]]
+        started, parts, self.doubtful = time.perf_counter(), [], []
+        sentences = speech_check.split_sentences(text, language) or [text]
+        for index, sentence in enumerate(sentences):
+            best = None
+            for seed in seeds if check else seeds[:1]:
+                rate, audio = self._run({**request, "text": sentence, "seed": seed})
+                result = speech_check.measure(audio, rate, sentence, language)
+                score = speech_check.badness(result, language)
+                if best is None or score < best[0]:
+                    best = (score, audio, result["end"])
+                if score == 0:
+                    break
+            score, audio, end = best
+            if score:
+                self.doubtful.append(sentence)
+            if index < len(sentences) - 1 and end:
+                audio = audio[: end + int(rate * 0.2)].copy()  # 文末の余韻を残し、間を一定にする
+                fade = min(len(audio), int(rate * 0.02))
+                audio[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
+                audio = np.concatenate([audio, np.zeros(int(rate * PAUSE_SEC), dtype=np.float32)])
+            parts.append(audio)
+        return rate, np.concatenate(parts), time.perf_counter() - started
+
+    def _run(self, request: dict) -> tuple[int, np.ndarray]:
         with contextlib.redirect_stdout(sys.stderr):
             chunks = list(self.tts.run(request))
         rate = chunks[0][0]
         audio = np.concatenate([chunk for _, chunk in chunks])
         if audio.dtype != np.float32:
             audio = audio.astype(np.float32) / 32768.0
-        return rate, audio, time.perf_counter() - started
+        return rate, audio
