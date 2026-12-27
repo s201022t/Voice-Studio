@@ -1,0 +1,10 @@
+# 公式資料の確認先（開発開始時に最新版と適用可否を確認）
+- https://code.claude.com/docs/en/memory
+- https://code.claude.com/docs/en/skills
+- https://code.claude.com/docs/en/sub-agents
+- https://code.claude.com/docs/en/hooks
+- https://github.com/myshell-ai/OpenVoice
+- https://huggingface.co/coqui/XTTS-v2
+- https://github.com/RVC-Boss/GPT-SoVITS
+- https://pytorch.org/get-started/locally/
+- https://playwright.dev/
