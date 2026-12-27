@@ -52,6 +52,20 @@ class Job:
         chosen = set(json.loads((self.dir / "check.json").read_text(encoding="utf-8"))["train"])
         return [c for c in self.store.clips(accepted_only=True) if c["id"] in chosen]
 
+    def audio(self, clip: dict) -> Path:
+        """学習用に低いハム音を除いた複製。原本は変えない。"""
+        import soundfile as sf
+
+        from .recording import clean
+
+        target = self.store.root / "features" / f"{clip['id']}.wav"
+        if not target.is_file():
+            samples, rate = sf.read(self.store.root / clip["file"], dtype="float32", always_2d=True)
+            temporary = target.with_suffix(".part")
+            sf.write(temporary, clean(samples.mean(axis=1), rate), rate, format="WAV", subtype="PCM_24")
+            os.replace(temporary, target)
+        return target
+
     def features(self) -> list[Path]:
         return [self.store.root / "features" / f"{c['id']}.pt" for c in self.train_clips()]
 
@@ -89,7 +103,7 @@ def features(job: Job) -> dict:
     from .training import extract_features
 
     clips = job.train_clips()
-    items = [{"wav": job.store.root / c["file"], "language": c["language"], "text": c["sentence"]} for c in clips]
+    items = [{"wav": job.audio(c), "language": c["language"], "text": c["sentence"]} for c in clips]
     extract_features(items, job.store.root / "features", emit, job.check_stop)
     return {"clips": len(clips)}
 
@@ -125,12 +139,12 @@ def evaluate(job: Job) -> dict:
     root = job.store.root
     speaker = SpeakerSimilarity()
     train = [c for c in job.train_clips()]
-    embedded = {c["id"]: speaker.embed(root / c["file"]) for c in train}
+    embedded = {c["id"]: speaker.embed(job.audio(c)) for c in train}
     center = np.mean(list(embedded.values()), axis=0)
     center /= np.linalg.norm(center)
     # 評価の基準は学習にも参照にも使っていない検証用の録音。まだ無ければ学習用で代用し、その旨を記録する。
     held = [c for c in job.store.clips(accepted_only=True) if c["split"] == "validation" and (c["asr_error"] or 0) <= ASR_LIMIT]
-    target = np.mean([speaker.embed(root / c["file"]) for c in held], axis=0) if held else center
+    target = np.mean([speaker.embed(job.audio(c)) for c in held], axis=0) if held else center
     target = target / np.linalg.norm(target)
     usable = [c for c in train if 3.2 <= c["seconds"] <= 9.8]
     japanese = [c for c in usable if c["language"] == "ja"]
@@ -152,7 +166,7 @@ def evaluate(job: Job) -> dict:
         for language, texts in sentences.items():
             for index, text in enumerate(texts):
                 job.check_stop()
-                rate, audio, seconds = synth.synthesize(text, language, root / reference["file"], reference["sentence"], reference["language"])
+                rate, audio, seconds = synth.synthesize(text, language, job.audio(reference), reference["sentence"], reference["language"])
                 wav = out / f"{name}_{language}_{index}.wav"
                 sf.write(wav, audio, rate)
                 stats = signal_stats(audio, rate)
@@ -183,7 +197,7 @@ def evaluate(job: Job) -> dict:
     }
     profile_dir = root / "profiles" / job.id
     profile_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(root / reference["file"], profile_dir / "reference.wav")
+    shutil.copy2(job.audio(reference), profile_dir / "reference.wav")
     tuned = {"variant": "tuned", "s1": f"profiles/{job.id}/s1.ckpt", "s2": f"profiles/{job.id}/s2.pth"}
     if any(better.values()):
         for name in ("s1.ckpt", "s2.pth"):

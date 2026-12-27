@@ -16,6 +16,15 @@ def decode(data: bytes) -> tuple[np.ndarray, int]:
     return audio.mean(axis=1), rate
 
 
+def clean(audio: np.ndarray, rate: int) -> np.ndarray:
+    """声より低い電源のハム音や振動を落とす（位相は変えない）。原本には適用せず、学習と検査だけに使う。"""
+    from scipy.signal import butter, sosfiltfilt
+
+    if len(audio) < rate // 4:
+        return audio
+    return sosfiltfilt(butter(4, 70, "highpass", fs=rate, output="sos"), audio.astype(np.float64)).astype(np.float32)
+
+
 def _levels(audio: np.ndarray, rate: int) -> np.ndarray:
     frame = max(1, int(rate * 0.02))
     return np.sqrt((audio[: len(audio) // frame * frame].reshape(-1, frame) ** 2).mean(axis=1) + 1e-12)
@@ -32,7 +41,7 @@ def _speech_span(rms: np.ndarray) -> tuple[int, int] | None:
 
 def trim(audio: np.ndarray, rate: int, margin: float = 0.25) -> tuple[np.ndarray, list[dict]]:
     """前後の無音と操作音を落とす。端まで声が続いていれば、欠けている可能性を返す。"""
-    rms = _levels(audio, rate)
+    rms = _levels(clean(audio, rate), rate)
     span = _speech_span(rms) if len(rms) >= 10 else None
     if span is None or np.abs(audio).max() < 0.02:
         return audio, []
@@ -50,7 +59,7 @@ def inspect(audio: np.ndarray, rate: int) -> tuple[dict, list[dict]]:
     stats = signal_stats(audio, rate)
     issues = []
     add = lambda level, text: issues.append({"level": level, "text": text})  # noqa: E731
-    rms = _levels(audio, rate)
+    rms = _levels(clean(audio, rate), rate)
     if len(rms):
         noise, speech = np.percentile(rms, 10), np.percentile(rms, 90)
         stats["noise_db"] = round(float(20 * np.log10(noise)), 1)
