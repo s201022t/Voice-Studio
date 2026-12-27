@@ -1,0 +1,18 @@
+{
+  "engine": {"repo": "https://github.com/RVC-Boss/GPT-SoVITS.git", "commit": "6d51ffceafbf240145619af4c92408a6e54b7924", "license": "MIT"},
+  "models": [
+    {"repo": "lj1995/GPT-SoVITS", "revision": "8f8857563c040d542de108a2c18b0425abd6c9c5", "license": "MIT", "dir": "gpt-sovits", "files": {
+      "s1v3.ckpt": "87133414860ea14ff6620c483a3db5ed07b44be42e2c3fcdad65523a729a745a",
+      "v2Pro/s2Gv2ProPlus.pth": "d42a22bbbf65fb2bbdd45ad6a66841156977db45c7aabe0a6992ff378d9c7d3b",
+      "v2Pro/s2Dv2ProPlus.pth": "635cd84bf6f7f9b8d41c88c7106f81d782c794c61f931845214ea037b0c5bef2",
+      "sv/pretrained_eres2netv2w24s4ep4.ckpt": "4f5a0bf73c61eb41b174e1bb54e7ee3c83233892be8e0af1f187024e8e581a35",
+      "chinese-hubert-base/config.json": null,
+      "chinese-hubert-base/preprocessor_config.json": null,
+      "chinese-hubert-base/pytorch_model.bin": "24164f129c66499d1346e2aa55f183250c223161ec2770c0da3d3b08cf432d3c"}},
+    {"repo": "deepdml/faster-whisper-large-v3-turbo-ct2", "revision": "4df90f75321148c3a29a9e2351b7ddf8f5b115a8", "license": "MIT", "dir": "faster-whisper-large-v3-turbo", "files": {
+      "model.bin": "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da", "config.json": null, "preprocessor_config.json": null, "tokenizer.json": null, "vocabulary.json": null}},
+    {"repo": "Wespeaker/wespeaker-voxceleb-resnet34-LM", "revision": "f0c48c298fd835726c27956a5d617bad7115627e", "license": "CC-BY-4.0", "dir": "wespeaker-resnet34-lm", "files": {
+      "voxceleb_resnet34_LM.onnx": "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068"}}
+  ],
+  "nltk": ["averaged_perceptron_tagger_eng", "averaged_perceptron_tagger", "cmudict"]
+}

@@ -1,0 +1,123 @@
+"""GPT-SoVITS v2ProPlus を日本語・英語だけに絞って読み込む薄いラッパー。
+
+RAM 8GB / VRAM 4GB の実機で動かすため、中国語でしか使われない
+chinese-roberta（約650MB）は読み込まない。日本語と英語のBERT特徴は
+上流の実装でもゼロベクトルなので、音質への影響はない。
+"""
+from __future__ import annotations
+
+import contextlib
+import os
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+from .paths import CACHE, ENGINE_SRC, GSV_MODELS
+
+VERSION = "v2ProPlus"
+S1_BASE = GSV_MODELS / "s1v3.ckpt"
+S2G_BASE = GSV_MODELS / "v2Pro" / "s2Gv2ProPlus.pth"
+S2D_BASE = GSV_MODELS / "v2Pro" / "s2Dv2ProPlus.pth"
+SV_BASE = GSV_MODELS / "sv" / "pretrained_eres2netv2w24s4ep4.ckpt"
+HUBERT = GSV_MODELS / "chinese-hubert-base"
+LANGUAGES = {"ja": "ja", "en": "en"}
+
+_ready = False
+
+
+def prepare() -> None:
+    """上流コードのimportに必要な環境を整える。プロセスのcwdが変わる点に注意。"""
+    global _ready
+    if _ready:
+        return
+    if not ENGINE_SRC.is_dir():
+        raise FileNotFoundError("GPT-SoVITS本体がありません。セットアップを実行してください。")
+    for path in (S1_BASE, S2G_BASE, SV_BASE, HUBERT / "pytorch_model.bin"):
+        if not path.is_file():
+            raise FileNotFoundError(f"モデル未取得: {path.name}")
+    os.environ["version"] = VERSION
+    os.environ["language"] = "en_US"
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    os.environ["CUDAGraph"] = "0"
+    os.environ.setdefault("NLTK_DATA", str(CACHE.parent / "models" / "nltk_data"))
+    os.chdir(ENGINE_SRC)
+    shims = Path(__file__).parent / "shims"
+    for path in (ENGINE_SRC / "GPT_SoVITS" / "eres2net", ENGINE_SRC / "GPT_SoVITS", ENGINE_SRC, shims):
+        if str(path) not in sys.path:
+            sys.path.insert(0, str(path))
+    from . import lang_segmenter
+
+    sys.modules["text.LangSegmenter"] = lang_segmenter
+    _ready = True
+
+
+def speaker_module():
+    """話者埋め込みモジュール。GTX 900系(SM_52)は半精度FFTに非対応なので、特徴抽出だけ単精度で行う。"""
+    prepare()
+    import kaldi
+    import sv
+    import torch
+
+    def compute_embedding3(self, wav):
+        with torch.no_grad():
+            feats = torch.stack(
+                [kaldi.fbank(w.float()[None], num_mel_bins=80, sample_frequency=16000, dither=0) for w in wav]
+            )
+            return self.embedding_model.forward3(feats.half() if self.is_half else feats)
+
+    sv.sv_path = str(SV_BASE)
+    sv.SV.compute_embedding3 = compute_embedding3
+    return sv
+
+
+class Synthesizer:
+    def __init__(self, device: str = "cuda", half: bool = True, s1: Path | None = None, s2: Path | None = None):
+        prepare()
+        from TTS_infer_pack import TTS as tts_module
+
+        speaker_module()
+        tts_module.TTS_Config.save_configs = lambda self, path=None: None
+        tts_module.TTS.init_bert_weights = lambda self, base_path: None
+        # 上流は既定値の存在確認にも相対パスを使うので、実際に使うものを明示する。
+        config = tts_module.TTS_Config(
+            {
+                "custom": {
+                    "device": device,
+                    "is_half": half and device != "cpu",
+                    "version": VERSION,
+                    "t2s_weights_path": str(s1 or S1_BASE),
+                    "vits_weights_path": str(s2 or S2G_BASE),
+                    "cnhuhbert_base_path": str(HUBERT),
+                    "bert_base_path": str(HUBERT),
+                }
+            }
+        )
+        self.tts = tts_module.TTS(config)
+
+    def synthesize(self, text: str, language: str, ref_wav: Path, ref_text: str, ref_language: str, **options):
+        if language not in LANGUAGES or ref_language not in LANGUAGES:
+            raise ValueError("対応言語は日本語(ja)と英語(en)のみです。")
+        if not text.strip():
+            raise ValueError("読み上げる文を入力してください。")
+        request = {
+            "text": text,
+            "text_lang": LANGUAGES[language],
+            "ref_audio_path": str(ref_wav),
+            "prompt_text": ref_text,
+            "prompt_lang": LANGUAGES[ref_language],
+            "text_split_method": "cut4" if language == "en" else "cut3",
+            "batch_size": 1,
+            "seed": 1234,
+            **options,
+        }
+        started = time.perf_counter()
+        with contextlib.redirect_stdout(sys.stderr):
+            chunks = list(self.tts.run(request))
+        rate = chunks[0][0]
+        audio = np.concatenate([chunk for _, chunk in chunks])
+        if audio.dtype != np.float32:
+            audio = audio.astype(np.float32) / 32768.0
+        return rate, audio, time.perf_counter() - started
