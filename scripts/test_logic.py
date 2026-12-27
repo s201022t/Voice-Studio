@@ -113,9 +113,14 @@ assert set(store.active_profile()["votes"].values()) == {"rival"}
 manager.swap_voice("ja"); swapped = store.active_profile()
 assert swapped["voices"]["ja"]["candidate"]["s1"] == "full1" and swapped["voices"]["en"]["candidate"]["s1"] == "base1" and set(swapped["votes"].values()) == {"chosen"}
 
-# 時間切れでも、基準の声は必ず測ってから仕上げる
-job = prepare(minutes=0.000001); result = O.optimize(job, rows.append, W.write_json)
+# 時間切れでも、基準の声と今の声は必ず測る。始めてすぐ仕上げても、今の良い声を失わない
+job = prepare(minutes=0.000001)
+place = lambda v, k, base: str(store.root / v[k]) if v[k] else str(base)
+for voice, score in ((swapped["voices"]["ja"], .80), (swapped["voices"]["en"], .75)):
+    now["scores"][(place(voice, "s1", gsv_runtime.S1_BASE), place(voice, "s2", gsv_runtime.S2G_BASE))] = score
+result = O.optimize(job, rows.append, W.write_json)
 assert result["random_rounds"] == 0 and store.active_profile()["id"] == job.id
+assert result["tried"] <= 3 and all(c["ref"].startswith("previous_") for c in result["chosen"].values()), result["chosen"]
 # 文の分割と、声が出ていない生成結果の検出
 from voice_studio import speech_check as C
 assert C.split_sentences("「はい。」と彼は言った。そうですか！？では行きましょう。", "ja")[-1].endswith("では行きましょう。")
@@ -126,4 +131,9 @@ sentence, tone = "来週の日曜日は、久しぶりに一緒に出かける�
 assert C.badness(C.measure(tone, 16000, sentence, "ja"), "ja") == 0
 assert C.badness(C.measure(tone * 1e-5, 16000, sentence, "ja"), "ja") > 0, "無音を見逃した"
 assert C.badness(C.measure(np.where(np.arange(48000) < 14000, tone, tone * .01), 16000, sentence, "ja"), "ja") > 0, "途中で消える声を見逃した"
+assert abs(np.abs(C.level(tone * .1, 16000)).max() - np.abs(C.level(tone, 16000)).max()) < 1e-4 and np.abs(C.level(tone * 5, 16000)).max() < .9
+from voice_studio.metrics import _kana
+from voice_studio.reading import fix_reading
+for text, expected in {"昨日は一日中家で過ごした。": "ジューイエデ", "午前中家にいた。": "チューイエニ", "五分ほど待つ。": "ゴフンホド", "あと5分で着く。": "ゴフンデ", "二十五分で着く。": "ニジューゴフンデ", "勝負は五分五分だ。": "ゴブゴブ", "作家の家で会った。": "サッカノイエデ"}.items():
+    assert expected in _kana(fix_reading(text, "ja")).replace("・", ""), (text, _kana(fix_reading(text, "ja")))
 print("PASS")

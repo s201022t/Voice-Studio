@@ -13,6 +13,7 @@ FASTEST = {"ja": 14.0, "en": 32.0}
 LONGEST_PAUSE = 1.3
 LONGEST_TAIL = 1.4
 LONGEST_TEXT = {"ja": 100, "en": 250}
+LOUDNESS, PEAK = 10 ** (-20 / 20), 10 ** (-1.5 / 20)
 _CLOSERS = "」』）)\"'”’"
 
 
@@ -63,6 +64,33 @@ def measure(audio: np.ndarray, rate: int, text: str, language: str) -> dict:
         "tail": (len(voiced) - 1 - int(where[-1])) * FRAME,
         "end": (int(where[-1]) + 1) * size,
     }
+
+
+def loudness(audio: np.ndarray, rate: int) -> float:
+    """声が出ている部分の大きさ（実効値）。"""
+    size = int(rate * FRAME)
+    if len(audio) < size:
+        return 0.0
+    power = (audio[: len(audio) // size * size].reshape(-1, size) ** 2).mean(axis=1)
+    return float(np.sqrt(power[power >= power.max() * 10 ** (-24 / 10)].mean()))
+
+
+def level(audio: np.ndarray, rate: int) -> np.ndarray:
+    """声の大きさを聞きやすい一定の値にそろえる。録音の音量が小さくても、読み上げは小さくならない。"""
+    now, peak = loudness(audio, rate), float(np.abs(audio).max(initial=0.0))
+    return audio if peak < 1e-3 or not now else audio * min(LOUDNESS / now, PEAK / peak)
+
+
+def match_loudness(paths: list) -> None:
+    """聞き比べる音声の大きさを、小さいほうに合わせる。大きい音は良く聞こえ、公平に比べられないため。"""
+    import soundfile as sf
+
+    clips = [sf.read(path) for path in paths]
+    levels = [loudness(audio, rate) for audio, rate in clips]
+    if min(levels) <= 0:
+        return
+    for path, (audio, rate), now in zip(paths, clips, levels):
+        sf.write(path, audio * (min(levels) / now), rate, format="WAV", subtype="PCM_16")
 
 
 def badness(result: dict, language: str) -> float:

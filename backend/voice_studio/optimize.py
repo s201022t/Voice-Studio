@@ -132,14 +132,14 @@ class Search:
                 return False
         return True
 
-    def round(self, candidates: dict[str, list[dict]], baseline: dict) -> bool:
-        """候補を生成し、類似度が高い順に聞き取り誤りを確かめ、最初に条件を満たしたものを採る。"""
+    def round(self, candidates: dict[str, list[dict]], baseline: dict, required: tuple = ()) -> bool:
+        """候補を生成し、類似度が高い順に聞き取り誤りを確かめ、最初に条件を満たしたものを採る。requiredは時間切れでも必ず測る。"""
         from .metrics import Recognizer
 
-        order = sorted(((c, lang) for lang in candidates for c in candidates[lang]), key=lambda x: (x[0]["s1"], x[0]["s2"], x[0]["ref"]))
+        order = sorted(((c, lang) for lang in candidates for c in candidates[lang]), key=lambda x: (x[0] not in required, x[0]["s1"], x[0]["s2"], x[0]["ref"]))
         for candidate, language in order:
-            if self.expired() and self.complete(baseline, language):
-                break
+            if self.expired() and self.complete(baseline, language) and candidate not in required:
+                continue
             self.generate(candidate, language)
         self.release()
         recognizer, improved = None, False
@@ -167,6 +167,7 @@ class Search:
 
 def optimize(job, emit, write_json) -> dict:
     from .gsv_runtime import S1_BASE, S2G_BASE, VERSION
+    from .speech_check import match_loudness
     from .worker_train import ASR_LIMIT
 
     search = Search(job, emit, write_json)
@@ -203,7 +204,7 @@ def optimize(job, emit, write_json) -> dict:
     first = {lang: [baseline] + [make(*pair) for pair in pairs] for lang in LANGUAGES}
 
     # いま使っている声も同じ土俵で比べ、超えられなければそのまま残す。
-    previous = job.store.active_profile()
+    previous, required = job.store.active_profile(), [baseline]
     for lang, voice in (previous["voices"].items() if previous else ()):
         paths = {"s1": voice["s1"], "s2": voice["s2"]}
         if voice["reference"] and all(p is None or (root / p).is_file() for p in [voice["reference"], *paths.values()]):
@@ -213,9 +214,10 @@ def optimize(job, emit, write_json) -> dict:
                 if path:
                     search.weights[names[slot]] = root / path
             search.references[f"previous_{lang}"] = {"path": root / voice["reference"], "text": voice["reference_text"], "language": voice["reference_language"]}
-            first[lang].append({**names, "ref": f"previous_{lang}", "options": voice["options"]})
+            required.append({**names, "ref": f"previous_{lang}", "options": voice["options"]})
+            first[lang].append(required[-1])
 
-    search.round(first, baseline)
+    search.round(first, baseline, tuple(required))
     vary = lambda change: {lang: change(search.best[lang]) for lang in LANGUAGES}  # noqa: E731
     if not search.expired():
         search.round(vary(lambda b: [{**b, "ref": r} for r in refs if r != b["ref"]]), baseline)
@@ -274,6 +276,7 @@ def optimize(job, emit, write_json) -> dict:
         for index, text in enumerate(search.sentences["test"][lang]):
             files = [keep(search.out / search.names(c, lang, "test")[index], f"compare_{lang}_{index}_{who}.wav")
                      for who, c in (("chosen", search.best[lang]), ("rival", rivals[lang]))]
+            match_loudness([root / name for name in files])
             comparison[f"{lang}-{index}"] = {"text": text, "chosen": files[0], "rival": files[1]}
     data_hash = hashlib.sha256(json.dumps(sorted(c["sha256"] for c in train)).encode()).hexdigest()
     profile = {"voices": {lang: voice(search.best[lang]) for lang in LANGUAGES}, "rivals": {lang: voice(rivals[lang]) for lang in LANGUAGES},

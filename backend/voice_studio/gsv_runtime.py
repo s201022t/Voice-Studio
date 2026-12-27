@@ -16,6 +16,7 @@ import numpy as np
 
 from . import speech_check
 from .paths import CACHE, ENGINE_SRC, GSV_MODELS
+from .reading import fix_reading
 
 VERSION = "v2ProPlus"
 S1_BASE = GSV_MODELS / "s1v3.ckpt"
@@ -124,7 +125,7 @@ class Synthesizer:
         for index, sentence in enumerate(sentences):
             best = None
             for seed in seeds if check else seeds[:1]:
-                rate, audio = self._run({**request, "text": sentence, "seed": seed})
+                rate, audio = self._run({**request, "text": fix_reading(sentence, language), "seed": seed})
                 result = speech_check.measure(audio, rate, sentence, language)
                 score = speech_check.badness(result, language)
                 if best is None or score < best[0]:
@@ -140,7 +141,7 @@ class Synthesizer:
                 audio[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
                 audio = np.concatenate([audio, np.zeros(int(rate * PAUSE_SEC), dtype=np.float32)])
             parts.append(audio)
-        return rate, np.concatenate(parts), time.perf_counter() - started
+        return rate, speech_check.level(np.concatenate(parts), rate), time.perf_counter() - started
 
     def _run(self, request: dict) -> tuple[int, np.ndarray]:
         with contextlib.redirect_stdout(sys.stderr):

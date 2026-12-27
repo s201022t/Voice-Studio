@@ -207,7 +207,7 @@ class Manager:
                 job = self.store.create_job(params)
             for name in ("stop", "finish"):
                 (self.store.root / "jobs" / job["id"] / name).unlink(missing_ok=True)
-            self.store.update_job(job["id"], status="running", error=None)
+            self.store.update_job(job["id"], status="running", error=None, progress={})  # 前回の進捗を残さない
             self.synth.stop()
         threading.Thread(target=self._train, args=(job["id"],), daemon=True).start()
         return self.store.job(job["id"])
