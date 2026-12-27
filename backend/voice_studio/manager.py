@@ -86,7 +86,7 @@ class SynthService:
         if not self.process or self.process.poll() is not None or self.profile_id != profile["id"]:
             self._spawn(profile, request)
         if self.state == "loading":
-            self._wait("ready", 420)
+            self._wait("ready", 900)
             self.state = "ready"
 
     def warm(self, request: dict, profile: dict) -> None:

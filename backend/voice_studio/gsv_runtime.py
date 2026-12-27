@@ -39,10 +39,10 @@ def prepare() -> None:
     if _ready:
         return
     if not ENGINE_SRC.is_dir():
-        raise FileNotFoundError("GPT-SoVITS本体がありません。セットアップを実行してください。")
+        raise FileNotFoundError("GPT-SoVITS本体がありません。setup.ps1 をもう一度実行してください。")
     for path in (S1_BASE, S2G_BASE, SV_BASE, HUBERT / "pytorch_model.bin"):
         if not path.is_file():
-            raise FileNotFoundError(f"モデル未取得: {path.name}")
+            raise FileNotFoundError(f"モデルのファイルがありません（{path.name}）。setup.ps1 をもう一度実行してください。")
     os.environ["version"] = VERSION
     os.environ["language"] = "en_US"
     os.environ["HF_HUB_OFFLINE"] = "1"

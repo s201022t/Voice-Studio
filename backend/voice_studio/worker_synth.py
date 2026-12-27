@@ -22,7 +22,7 @@ def main() -> None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
         synth = Synthesizer(device, s1=loaded[0], s2=loaded[1])
     except Exception as exc:
-        reply(event="fatal", error=f"{type(exc).__name__}: {exc}")
+        reply(event="fatal", error=str(exc) if isinstance(exc, FileNotFoundError) else f"{type(exc).__name__}: {exc}")
         raise
     reply(event="ready", device=device)
     for line in sys.stdin:
