@@ -44,7 +44,8 @@ class SynthService:
     def _spawn(self, profile: dict, request: dict) -> None:
         self.stop()
         log = (self.store.root / "synth.log").open("w", encoding="utf-8")
-        process = subprocess.Popen([sys.executable, "-m", "voice_studio.worker_synth", request["s1"], request["s2"]], stdin=subprocess.PIPE,
+        reader = ["--reader"] if any(self.store.reader(voice) for voice in profile["voices"].values()) else []
+        process = subprocess.Popen([sys.executable, "-m", "voice_studio.worker_synth", request["s1"], request["s2"], *reader], stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8", cwd=ROOT, env=_env(), creationflags=NO_WINDOW)
         log.close()
         replies: queue.Queue = queue.Queue()
@@ -170,7 +171,7 @@ class Manager:
         voice = profile["voices"][language]
         payload = {"id": request_id, "text": text, "language": language, "ref": str(self.store.root / voice["reference"]),
                    "ref_text": voice["reference_text"], "ref_language": voice["reference_language"], "options": voice["options"],
-                   **self._voice(profile, language), "out": str(self.store.root / "outputs" / f"{request_id}.wav")}
+                   "reader": self.store.reader(voice), **self._voice(profile, language), "out": str(self.store.root / "outputs" / f"{request_id}.wav")}
 
         def work():
             try:
@@ -254,7 +255,9 @@ class Manager:
             profile["voices"][language], profile["rivals"][language] = profile["rivals"][language], profile["voices"][language]
             for name, trial in profile["comparison"].items():
                 if name.startswith(language):
-                    trial["chosen"], trial["rival"] = trial["rival"], trial["chosen"]
+                    for pair in (trial, trial.get("traits")):
+                        if pair:
+                            pair["chosen"], pair["rival"] = pair["rival"], pair["chosen"]
                     vote = profile["votes"].get(name)
                     profile["votes"][name] = {"chosen": "rival", "rival": "chosen"}.get(vote, vote)
             self.store.update_profile(profile.pop("id"), profile)

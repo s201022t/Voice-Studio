@@ -142,6 +142,18 @@ class Store:
         data["voices"] = {lang: {"options": {}, **shared, **voice} for lang, voice in data["voices"].items()}
         return {"id": row["id"], "created": row["created"], **data}
 
+    def profiles(self) -> list[dict]:
+        with self.db() as db:
+            return [{"id": row["id"], **json.loads(row["data"])} for row in db.execute("SELECT id, data FROM profiles ORDER BY created")]
+
+    def reader(self, voice: dict) -> dict | None:
+        """読み方をIrodoriに任せる声なら、生成に渡す設定を、実際のファイルの場所にして返す。"""
+        files = voice.get("reader_files")
+        if not files:
+            return None
+        path = lambda name: str(self.root / name)  # noqa: E731
+        return {"adapter": files["adapter"] and path(files["adapter"]), "pace": files["pace"], **{k: [path(p) for p in files[k]] for k in ("style", "timbre")}}
+
     def update_profile(self, profile_id: str, data: dict) -> None:
         with self.db() as db:
             db.execute("UPDATE profiles SET data=? WHERE id=?", (json.dumps(data, ensure_ascii=False), profile_id))

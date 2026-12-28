@@ -3,7 +3,8 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-ENGINE_SRC = ROOT / "third_party" / "GPT-SoVITS"
+THIRD_PARTY = ROOT / "third_party"
+ENGINE_SRC = THIRD_PARTY / "GPT-SoVITS"
 MODELS = ROOT / "models"
 GSV_MODELS = MODELS / "gpt-sovits"
 # テストでは本人のデータと混ざらないように保存先を差し替える。

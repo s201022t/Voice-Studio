@@ -11,7 +11,7 @@ import shutil
 import sys
 from pathlib import Path
 
-STAGES = ["check", "features", "gpt", "sovits", "optimize"]
+STAGES = ["check", "features", "gpt", "sovits", "reader", "optimize"]
 ASR_LIMIT = 0.15  # 台本との食い違い（読みの誤り率）がこれを超える録音は学習に使わない
 STOPPED, FAILED = 3, 1
 
@@ -71,7 +71,9 @@ class Job:
     def fingerprint(self, stage: str, steps: int) -> str:
         from .gsv_runtime import S1_BASE, S2G_BASE
 
-        base = S1_BASE if stage == "gpt" else S2G_BASE
+        from .irodori import WEIGHTS
+
+        base = {"gpt": S1_BASE, "sovits": S2G_BASE, "reader": WEIGHTS}[stage]
         data = [stage, steps, base.name, base.stat().st_size, sorted(c["sha256"] for c in self.train_clips())]
         return hashlib.sha256(json.dumps(data).encode()).hexdigest()
 
@@ -111,7 +113,42 @@ def features(job: Job) -> dict:
     clips = job.train_clips()
     items = [{"wav": job.audio(c), "language": c["language"], "text": c["sentence"]} for c in clips]
     extract_features(items, job.store.root / "features", emit, job.check_stop)
-    return {"clips": len(clips)}
+    return {"clips": len(clips), "speaking": speaking(job)}
+
+
+def speaking(job: Job) -> dict:
+    """本人の話し方（高さ、速さ、間、文末）を録音から測り、local_data/speaking.json に残す。最終テスト用の録音は使わない。"""
+    from . import prosody
+
+    target = job.store.root / "speaking.json"
+    known = json.loads(target.read_text(encoding="utf-8")) if target.is_file() else {"clips": {}}
+    clips = [c for c in job.store.clips(accepted_only=True) if c["split"] != "test" and (c["asr_error"] or 0) <= ASR_LIMIT]
+    rows = {}
+    for index, clip in enumerate(clips, 1):
+        job.check_stop()
+        rows[clip["id"]] = known["clips"].get(clip["id"]) or prosody.describe(prosody.track(prosody.load(job.audio(clip))), clip["sentence"], clip["language"])
+        emit({"stage": "features", "step": index, "steps": len(clips)})
+    summary = {lang: prosody.summarize([rows[c["id"]] for c in clips if c["language"] == lang and rows[c["id"]]]) for lang in ("ja", "en")}
+    write_json(target, {"summary": summary, "clips": rows})
+    return summary
+
+
+def reuse(job: Job, stage: str, fingerprint: str, files: list[Path]) -> dict | None:
+    """同じ録音・同じ設定で学習済みの重みがあれば使い回し、放置の時間を組み合わせの探索に回す。"""
+    for past in (job.store.root / "jobs").iterdir():
+        record = past / f"{stage}.json"
+        if past == job.dir or not record.is_file() or not all((past / f.name).is_file() for f in files):
+            continue
+        result = json.loads(record.read_text(encoding="utf-8"))
+        if result.get("fingerprint") == fingerprint:
+            for file in files:
+                file.unlink(missing_ok=True)
+                try:
+                    os.link(past / file.name, file)
+                except OSError:
+                    shutil.copy2(past / file.name, file)
+            return {**result, "reused_from": past.name}
+    return None
 
 
 def _fit(job: Job, stage: str) -> dict:
@@ -125,14 +162,41 @@ def _fit(job: Job, stage: str) -> dict:
     else:
         steps = job.params.get("sovits_steps") or min(2400, max(100, count * 8))
         fit, target = training.fit_sovits, job.dir / "s2.pth"
-    checkpoint = training.Checkpoint(job.dir / f"{stage}.resume", job.fingerprint(stage, steps), should_stop=job.should_stop)
+    fingerprint = job.fingerprint(stage, steps)
+    checkpoint = training.Checkpoint(job.dir / f"{stage}.resume", fingerprint, should_stop=job.should_stop)
     # 学習しすぎると読み違いが増えるため、途中の重みも残して自動改善で比べる。
     snapshots = {steps // 2: target.with_name("half_" + target.name)}
     if stage == "gpt":
         snapshots[steps // 4] = target.with_name("quarter_" + target.name)
+    done = reuse(job, stage, fingerprint, [target, *snapshots.values()])
+    if done:
+        return done
     result = fit(paths, target, steps, log=emit, checkpoint=checkpoint, snapshots=snapshots)
     checkpoint.clear()
-    return result
+    return {**result, "fingerprint": fingerprint}
+
+
+def reader(job: Job) -> dict:
+    """日本語の読み方を受け持つIrodoriに、本人の話し方を覚えさせる。"""
+    from . import irodori
+    from .irodori_training import fit_reader
+    from .training import Checkpoint
+
+    clips = [c for c in job.store.clips(accepted_only=True) if c["language"] == "ja" and c["split"] != "test" and (c["asr_error"] or 0) <= ASR_LIMIT]
+    items = [{"wav": job.audio(c), "text": c["sentence"], "split": c["split"]} for c in clips]
+    count = sum(i["split"] == "train" for i in items)
+    if count < 20 or not irodori.available():
+        return {"skipped": True, "clips": count}
+    steps = job.params.get("reader_steps") or min(800, count * 17 // 4)
+    fingerprint, target, half = job.fingerprint("reader", steps), job.dir / "reader.safetensors", job.dir / "half_reader.safetensors"
+    done = reuse(job, "reader", fingerprint, [target, half])
+    if done:
+        return done
+    checkpoint = Checkpoint(job.dir / "reader.resume", fingerprint, should_stop=job.should_stop)
+    result = fit_reader(items, job.dir / "reader.data", target, steps, emit, checkpoint, job.check_stop, {steps // 2: half})
+    checkpoint.clear()
+    (job.dir / "reader.data").unlink(missing_ok=True)
+    return {**result, "fingerprint": fingerprint}
 
 
 def main() -> int:
@@ -149,7 +213,7 @@ def main() -> int:
 
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)
     try:
-        result = {"check": check, "features": features, "gpt": lambda j: _fit(j, "gpt"), "sovits": lambda j: _fit(j, "sovits"), "optimize": lambda j: optimize(j, emit, write_json)}[stage](job)
+        result = {"check": check, "features": features, "gpt": lambda j: _fit(j, "gpt"), "sovits": lambda j: _fit(j, "sovits"), "reader": reader, "optimize": lambda j: optimize(j, emit, write_json)}[stage](job)
     except Stopped:
         return STOPPED
     except Exception as exc:

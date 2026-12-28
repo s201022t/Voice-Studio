@@ -7,7 +7,7 @@ export type Job = {
   progress: { stage?: string; stage_index?: number; stage_count?: number; stage_started?: number; step?: number; steps?: number; ran?: number; sec?: number; tried?: number; elapsed?: number; budget?: number; best?: Partial<Record<Language, number>> };
   error: string | null;
 };
-type Scores = Record<Language, { error: number; similarity: number }>;
+type Scores = Record<Language, { error: number; similarity: number; prosody?: number | null }>;
 export type Comparison = {
   trials: { id: string; text: string; answered: boolean }[];
   result: Record<"chosen" | "rival" | "same", number> | null;

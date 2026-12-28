@@ -7,6 +7,7 @@ const STAGES: Record<string, string> = {
   features: "声の特徴を抽出",
   gpt: "読み方と抑揚を学習",
   sovits: "声質を学習",
+  reader: "話し方を学習",
   optimize: "自動改善（組み合わせを試して比較）",
 };
 const clock = (seconds: number) => (seconds >= 3600 ? `${Math.floor(seconds / 3600)}時間${Math.floor((seconds % 3600) / 60)}分` : `${Math.floor(seconds / 60)}分`);
@@ -43,7 +44,7 @@ export function Training({ state, refresh }: { state: State; refresh: () => Prom
       <h2>学習</h2>
       {running && (
         <div aria-live="polite">
-          <p><strong>{job!.status === "stopping" ? "途中経過を保存して停止しています" : STAGES[p.stage ?? "check"]}</strong><span className="muted">　{(p.stage_index ?? 0) + 1} / {p.stage_count ?? 5}</span></p>
+          <p><strong>{job!.status === "stopping" ? "途中経過を保存して停止しています" : STAGES[p.stage ?? "check"]}</strong><span className="muted">　{(p.stage_index ?? 0) + 1} / {p.stage_count ?? 6}</span></p>
           {p.stage === "optimize" ? (
             <>
               {p.budget ? <progress max={p.budget} value={Math.min(p.budget, p.elapsed ?? 0)} aria-label="使った時間" /> : <progress aria-label="準備中" />}
@@ -119,11 +120,14 @@ export function Training({ state, refresh }: { state: State; refresh: () => Prom
                     return [
                       <tr key={`${lang}s`}><th scope="row">{name} 声の類似度</th><td>{base[lang].similarity.toFixed(3)}</td><td>{chosen[lang].similarity.toFixed(3)}</td></tr>,
                       <tr key={`${lang}e`}><th scope="row">{name} 聞き取り誤り</th><td>{percent(base[lang].error)}</td><td>{percent(chosen[lang].error)}</td></tr>,
+                      ...(chosen[lang].prosody != null && base[lang].prosody != null
+                        ? [<tr key={`${lang}p`}><th scope="row">{name} 抑揚の近さ</th><td>{base[lang].prosody!.toFixed(3)}</td><td>{chosen[lang].prosody!.toFixed(3)}</td></tr>]
+                        : []),
                     ];
                   })}
                 </tbody>
               </table>
-              <p className="muted">選ぶときに使っていない文での値です。自然さは測れないため、聞き比べで確かめてください。</p>
+              <p className="muted">選ぶときに使っていない文での値です。抑揚の近さは、同じ文を読んだ本人の録音との比較です。自然に聞こえるかは、聞き比べで確かめてください。</p>
             </details>
           )}
         </div>

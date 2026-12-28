@@ -35,18 +35,34 @@ def fetch(url: str, target: Path, expected: str | None) -> None:
 
 
 def main() -> None:
-    engine = ROOT / "third_party/GPT-SoVITS"
-    if not engine.is_dir():
-        engine.parent.mkdir(exist_ok=True)
-        subprocess.check_call(["git", "clone", "--filter=blob:none", "--no-checkout", SPEC["engine"]["repo"], str(engine)])
-        subprocess.check_call(["git", "-C", str(engine), "checkout", "--detach", SPEC["engine"]["commit"]])
-    head = subprocess.check_output(["git", "-C", str(engine), "rev-parse", "HEAD"], text=True).strip()
-    if head != SPEC["engine"]["commit"]:
-        raise SystemExit("GPT-SoVITSのコミットが固定値と異なります。third_party/GPT-SoVITSを確認してください。")
+    for engine in SPEC["engines"]:
+        folder = ROOT / "third_party" / engine["dir"]
+        if not folder.is_dir():
+            folder.parent.mkdir(exist_ok=True)
+            subprocess.check_call(["git", "clone", "--filter=blob:none", "--no-checkout", engine["repo"], str(folder)])
+            subprocess.check_call(["git", "-C", str(folder), "checkout", "--detach", engine["commit"]])
+        head = subprocess.check_output(["git", "-C", str(folder), "rev-parse", "HEAD"], text=True).strip()
+        if head != engine["commit"]:
+            raise SystemExit(f"{engine['dir']}のコミットが固定値と異なります。third_party/{engine['dir']}を確認してください。")
     for model in SPEC["models"]:
+        source = model.get("url") or f"https://huggingface.co/{model['repo']}/resolve/{model['revision']}/"
+        folder = ROOT / "models" / model["dir"]
         for name, expected in model["files"].items():
-            url = f"https://huggingface.co/{model['repo']}/resolve/{model['revision']}/{name}"
-            fetch(url, ROOT / "models" / model["dir"] / name, expected)
+            fetch(source + name, folder / name, expected)
+        for name, (original, expected) in model.get("halved", {}).items():
+            target, whole = folder / name, folder / f"original_{name}"
+            if target.is_file() and digest(target) == expected:
+                print("OK  ", target.relative_to(ROOT))
+                continue
+            fetch(source + name, whole, original)
+            print("変換", target.relative_to(ROOT), flush=True)
+            sys.path.insert(0, str(ROOT / "backend"))
+            from voice_studio.irodori import halve
+
+            halve(whole, target)
+            if digest(target) != expected:
+                raise SystemExit(f"変換した重みが想定と違います: {name}")
+            whole.unlink()  # 4.7GB。変換後は使わない
     import nltk
 
     for package in SPEC["nltk"]:

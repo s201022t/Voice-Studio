@@ -1,7 +1,8 @@
 """新しい文を多数生成し、読み違いと途切れの頻度を測る（実モデル。GPUとCPUを使う）。
 
-使い方: python scripts/test_speech.py 保存先フォルダ [--raw]
-  --raw  検査と作り直しをせず、最初の生成結果をそのまま測る
+使い方: python scripts/test_speech.py 保存先フォルダ [--raw] [--profile ID] [--seeds 99,7]
+  --raw      検査と作り直しをせず、最初の生成結果をそのまま測る
+  --profile  使用中の声ではなく、保存してある別の声を使う（版の比較用）
 """
 from __future__ import annotations
 
@@ -54,11 +55,25 @@ She has been learning the piano since she was seven.
 The new bridge will open to the public in October.
 I would like to change my reservation to Friday evening.""".split("\n"),
 }
+# 何文も続く長い文章と、ごく短い文。
+TEXTS["ja"] += """ありがとう。
+本当ですか？
+もう一度お願いします。
+昔、ある町に小さな本屋がありました。店主は無口な人でしたが、本のことになると、いつまでも楽しそうに話してくれました。私は学校の帰りに毎日のように立ち寄り、日が暮れるまで本を読んでいました。あの店はもうありませんが、紙の匂いをかぐと、今でもあの頃を思い出します。""".split("\n")
+TEXTS["en"] += """Thank you.
+Are you sure?
+Let me try again.
+There used to be a small bookstore in my town. The owner was a quiet man, but he would talk happily for hours about the books he loved. I stopped by almost every day after school and read until it got dark. The store is gone now, but the smell of old paper still takes me back.""".split("\n")
+
+
+def group(text: str) -> str:
+    return "疑問文" if text[-1] in "？?" else "短文" if len(text) < 18 else "長文" if len(text) > 100 else "ふつうの文"
 
 
 def main() -> None:
     folder, raw = Path(sys.argv[1]).resolve(), "--raw" in sys.argv
-    seeds = [1234, 7, 99] if raw else [99]  # 99は検査なしで失敗が最も多かった値
+    given = lambda name: sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None  # noqa: E731
+    seeds = [int(n) for n in given("--seeds").split(",")] if given("--seeds") else [1234, 7, 99] if raw else [99]  # 99は検査なしで失敗が最も多かった値
     folder.mkdir(parents=True, exist_ok=True)
     import gc
 
@@ -72,19 +87,28 @@ def main() -> None:
 
     store = Store()
     profile, synth, items = store.active_profile(), None, []
+    if given("--profile"):
+        profile = next(p for p in store.profiles() if p["id"] == given("--profile"))
     path = lambda value: store.root / value if value else None  # noqa: E731
     for language, texts in TEXTS.items():
         voice = profile["voices"][language]
+        pair = (path(voice["s1"]), path(voice["s2"]))
         if synth is None:
-            synth, loaded = Synthesizer(s1=path(voice["s1"]), s2=path(voice["s2"])), voice
-        assert (voice["s1"] is None) == (loaded["s1"] is None)
+            synth = Synthesizer(s1=pair[0], s2=pair[1])
+        elif pair != loaded:
+            synth = None
+            gc.collect()
+            torch.cuda.empty_cache()
+            synth = Synthesizer(s1=pair[0], s2=pair[1])
+        loaded = pair
+        reader = store.reader(voice)
         for seed in seeds:
             for index, text in enumerate(texts):
                 target = folder / f"{language}_{index:02}_{seed}.wav"
                 options = {**voice["options"], "seed": seed, **({"check": False} if raw else {})}
-                rate, audio, seconds = synth.synthesize(text, language, store.root / voice["reference"], voice["reference_text"], voice["reference_language"], **options)
+                rate, audio, seconds = synth.synthesize(text, language, store.root / voice["reference"], voice["reference_text"], voice["reference_language"], reader=reader, **options)
                 sf.write(target, audio, rate)
-                items.append({"file": target.name, "language": language, "text": text, "synth": round(seconds, 2), "doubtful": bool(synth.doubtful), **measure(audio, rate, text, language)})
+                items.append({"file": target.name, "language": language, "group": group(text), "text": text, "synth": round(seconds, 2), "doubtful": bool(synth.doubtful), **measure(audio, rate, text, language)})
     del synth
     gc.collect()
     torch.cuda.empty_cache()

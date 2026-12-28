@@ -1,16 +1,21 @@
 """ロジックだけの単体テスト（モデルは動かさない）。音質や実生成の合格を示すものではない。
-使い方: python scripts/test_logic.py
+使い方: python scripts/test_logic.py （4つの部分を同時に動かす。番号を付けるとその部分だけ）
 """
-import json, os, sys, tempfile
+import json, os, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if len(sys.argv) < 2:
+    parts = [subprocess.Popen([sys.executable, __file__, str(n)]) for n in range(1, 5)]
+    failed = [n for n, part in enumerate(parts, 1) if part.wait()]
+    print("FAIL" if failed else "PASS", *failed)
+    raise SystemExit(bool(failed))
 work = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
 os.environ["VOICE_STUDIO_DATA"] = work.name
 sys.path.insert(0, str(ROOT / "backend")); sys.stdout.reconfigure(encoding="utf-8")
 import numpy as np
 import soundfile as sf
-from voice_studio import gsv_runtime, metrics, optimize as O, worker_train as W
+from voice_studio import gsv_runtime, irodori, metrics, naturalness, prosody, optimize as O, worker_train as W
 from voice_studio.manager import Manager
 from voice_studio.store import Store
 from voice_studio.training import Stopped
@@ -25,10 +30,16 @@ class Synth:
         self.pair, self.tts = [s1, s2], self
     def init_t2s_weights(self, p): self.pair[0] = Path(p)
     def init_vits_weights(self, p): self.pair[1] = Path(p)
-    def synthesize(self, text, language, ref, ref_text, ref_language, **options):
+    def synthesize(self, text, language, ref, ref_text, ref_language, reader=None, **options):
         calls["synth"] += 1
+        if reader:  # 高さの動きの近さを音の大きさで表す（下のprosodyの代わりと対）
+            now["score"] = now.get("reader_score", .80)
+            near = now["pitch"]["tuned" if reader["adapter"] else "base"]
+            if isinstance(near, tuple):  # 最初の種だけ運がよい候補
+                near = near["seed" in options]
+            return 16000, np.full(48000, .1 + .1 * near, "float32") * np.sin(np.arange(48000) / 9).astype("float32"), 0.1
         now["score"] = now["scores"][tuple(map(str, self.pair))] + (.03 if options.get("top_k") == 5 and "temperature" not in options else 0)
-        return 16000, np.full(16000, .1, "float32") * np.sin(np.arange(16000) / 9).astype("float32"), 0.1
+        return 16000, np.full(48000, .1, "float32") * np.sin(np.arange(48000) / 9).astype("float32"), 0.1
 
 
 class Similarity:
@@ -45,6 +56,15 @@ class Recognizer:
             on_item(i, "x", now["errors"][Path(p).parent.name])
 
 
+class Overall:
+    def score(self, audio): return 3.0
+
+
+irodori.available = lambda: now.get("irodori", False)
+naturalness.Overall = Overall
+prosody.track = lambda audio: {"near": (float(np.abs(audio).max()) - .1) / .1}
+prosody.describe = lambda curve, text, language: {"spread": 2.0}
+prosody.compare = lambda audio, curve, real, real_curve: {"pitch_fit": curve["near"]}
 gsv_runtime.Synthesizer, metrics.SpeakerSimilarity, metrics.Recognizer = Synth, Similarity, Recognizer
 rows = []
 store = Store()
@@ -61,7 +81,7 @@ def prepare(minutes=30):
     record = store.create_job({"optimize_minutes": minutes})
     job = W.Job(record["id"])
     W.write_json(job.dir / "check.json", {"train": [c["id"] for c in store.clips() if c["split"] == "train"]})
-    for n in ("quarter_s1.ckpt", "half_s1.ckpt", "half_s2.pth", "s1.ckpt", "s2.pth"): (job.dir / n).write_bytes(n.encode())
+    for n in ("reader.safetensors", "quarter_s1.ckpt", "half_s1.ckpt", "half_s2.pth", "s1.ckpt", "s2.pth"): (job.dir / n).write_bytes(n.encode())
     names = {"base1": gsv_runtime.S1_BASE, "base2": gsv_runtime.S2G_BASE, "half1": job.dir / "half_s1.ckpt", "half2": job.dir / "half_s2.pth", "full1": job.dir / "s1.ckpt", "full2": job.dir / "s2.pth"}
     names["quarter1"] = job.dir / "quarter_s1.ckpt"
     now["scores"] = {(str(names[k[:-5]]), str(names[k[-5:]])): v[0] for k, v in QUALITY.items()}
@@ -78,62 +98,126 @@ def prepare(minutes=30):
     return job
 
 
-job = prepare()
-# 途中で止めても、測定済みの分をやり直さずに再開する
-count = {"n": 0}
-def stop_later():
-    count["n"] += 1
-    if count["n"] == 60: raise Stopped()
-job.check_stop = stop_later
-try: O.optimize(job, rows.append, W.write_json); raise SystemExit("FAIL: 止まらなかった")
-except Stopped: pass
-partial = calls["synth"]; job.check_stop = lambda: None
-result = O.optimize(job, rows.append, W.write_json)
-assert calls["synth"] == len(result["wavs"]), "再開時に同じ音声を作り直した"
-print("停止時", partial, "合計", calls["synth"], "聞き取り", calls["asr"], "試した数", result["tried"])
-profile = store.active_profile()
-for lang in ("ja", "en"):
-    best = result["chosen"][lang]
-    assert (best["s1"], best["s2"]) == ("base1", "full2"), best  # 最も似ていても誤りが増えた full/full は選ばない
-    assert best["options"] == {"top_k": 5}, best
-    assert profile["voices"][lang]["variant"] == "tuned" and profile["rivals"][lang]["candidate"]["s1"] == "full1"
-    assert (store.root / profile["voices"][lang]["s2"]).is_file() and profile["voices"][lang]["s1"] is None
-tested = {n.split("/")[0] for n in result["wavs"] if "/test_" in n}
-reported = [*result["chosen"].values(), *(profile["rivals"][lang]["candidate"] for lang in ("ja", "en"))]
-reported.append({"s1": "base1", "s2": "base2", "ref": result["chosen"]["ja"]["ref"], "options": {}})  # 比較の基準
-assert tested == {O._key(c) for c in reported}, "最終テスト文を探索に使った"
-
-manager = Manager(store)
-assert sum("rival" in manager.trial_audio(f"en-{i}", "a").name for i in range(6)) == 3, "AとBの割り振りが偏っている"
-for i in range(6):
-    name = f"ja-{i}"
-    a = manager.trial_audio(name, "a"); assert a != manager.trial_audio(name, "b")
-    manager.vote(name, "a" if "rival" in a.name else "b")
-assert set(store.active_profile()["votes"].values()) == {"rival"}
-manager.swap_voice("ja"); swapped = store.active_profile()
-assert swapped["voices"]["ja"]["candidate"]["s1"] == "full1" and swapped["voices"]["en"]["candidate"]["s1"] == "base1" and set(swapped["votes"].values()) == {"chosen"}
-
-# 時間切れでも、基準の声と今の声は必ず測る。始めてすぐ仕上げても、今の良い声を失わない
-job = prepare(minutes=0.000001)
 place = lambda v, k, base: str(store.root / v[k]) if v[k] else str(base)
-for voice, score in ((swapped["voices"]["ja"], .80), (swapped["voices"]["en"], .75)):
-    now["scores"][(place(voice, "s1", gsv_runtime.S1_BASE), place(voice, "s2", gsv_runtime.S2G_BASE))] = score
-result = O.optimize(job, rows.append, W.write_json)
-assert result["random_rounds"] == 0 and store.active_profile()["id"] == job.id
-assert result["tried"] <= 3 and all(c["ref"].startswith("previous_") for c in result["chosen"].values()), result["chosen"]
-# 文の分割と、声が出ていない生成結果の検出
-from voice_studio import speech_check as C
-assert C.split_sentences("「はい。」と彼は言った。そうですか！？では行きましょう。", "ja")[-1].endswith("では行きましょう。")
-assert C.split_sentences('He paid 3.5 dollars. "Is that really so?" she asked.', "en")[0] == "He paid 3.5 dollars."
-long = "朝早く起きて、" * 20 + "出かけました。"
-assert "".join(C.split_sentences(long, "ja")) == long and max(map(len, C.split_sentences(long, "ja"))) <= 100
-sentence, tone = "来週の日曜日は、久しぶりに一緒に出かける予定です。", np.sin(np.arange(16000 * 3) / 9).astype("float32") * .2
-assert C.badness(C.measure(tone, 16000, sentence, "ja"), "ja") == 0
-assert C.badness(C.measure(tone * 1e-5, 16000, sentence, "ja"), "ja") > 0, "無音を見逃した"
-assert C.badness(C.measure(np.where(np.arange(48000) < 14000, tone, tone * .01), 16000, sentence, "ja"), "ja") > 0, "途中で消える声を見逃した"
-assert abs(np.abs(C.level(tone * .1, 16000)).max() - np.abs(C.level(tone, 16000)).max()) < 1e-4 and np.abs(C.level(tone * 5, 16000)).max() < .9
-from voice_studio.metrics import _kana
-from voice_studio.reading import fix_reading
-for text, expected in {"昨日は一日中家で過ごした。": "ジューイエデ", "午前中家にいた。": "チューイエニ", "五分ほど待つ。": "ゴフンホド", "あと5分で着く。": "ゴフンデ", "二十五分で着く。": "ニジューゴフンデ", "勝負は五分五分だ。": "ゴブゴブ", "作家の家で会った。": "サッカノイエデ"}.items():
-    assert expected in _kana(fix_reading(text, "ja")).replace("・", ""), (text, _kana(fix_reading(text, "ja")))
-print("PASS")
+place_now = lambda: [now["scores"].__setitem__((place(v, "s1", gsv_runtime.S1_BASE), place(v, "s2", gsv_runtime.S2G_BASE)), .80) for v in store.active_profile()["voices"].values()]
+
+
+def first_voice():
+    """比べる相手になる、いままでの声を作る。"""
+    O.optimize(prepare(minutes=0.000001), rows.append, W.write_json)
+
+
+def by_similarity():
+    # ここからは、同じ文の本人の録音が足りず、類似度で選ぶ場合
+    O.PROSODY_PAIRS = 99
+    job = prepare()
+    # 途中で止めても、測定済みの分をやり直さずに再開する
+    count = {"n": 0}
+    def stop_later():
+        count["n"] += 1
+        if count["n"] == 60: raise Stopped()
+    job.check_stop = stop_later
+    try: O.optimize(job, rows.append, W.write_json); raise SystemExit("FAIL: 止まらなかった")
+    except Stopped: pass
+    partial = calls["synth"]; job.check_stop = lambda: None
+    result = O.optimize(job, rows.append, W.write_json)
+    assert calls["synth"] == len(result["wavs"]), "再開時に同じ音声を作り直した"
+    print("停止時", partial, "合計", calls["synth"], "聞き取り", calls["asr"], "試した数", result["tried"])
+    profile = store.active_profile()
+    for lang in ("ja", "en"):
+        best = result["chosen"][lang]
+        assert (best["s1"], best["s2"]) == ("base1", "full2"), best  # 最も似ていても誤りが増えた full/full は選ばない
+        assert best["options"] == {"top_k": 5}, best
+        assert profile["voices"][lang]["variant"] == "tuned" and profile["rivals"][lang]["candidate"]["s1"] == "full1"
+        assert (store.root / profile["voices"][lang]["s2"]).is_file() and profile["voices"][lang]["s1"] is None
+    tested = {n.split("/")[0] for n in result["wavs"] if "/test_" in n}
+    reported = [*result["chosen"].values(), *(profile["rivals"][lang]["candidate"] for lang in ("ja", "en"))]
+    reported.append({"s1": "base1", "s2": "base2", "ref": result["chosen"]["ja"]["ref"], "options": {}})  # 比較の基準
+    assert tested == {O._key(c) for c in reported}, "最終テスト文を探索に使った"
+
+    manager = Manager(store)
+    assert sum("rival" in manager.trial_audio(f"en-{i}", "a").name for i in range(6)) == 3, "AとBの割り振りが偏っている"
+    for i in range(6):
+        name = f"ja-{i}"
+        a = manager.trial_audio(name, "a"); assert a != manager.trial_audio(name, "b")
+        manager.vote(name, "a" if "rival" in a.name else "b")
+    assert set(store.active_profile()["votes"].values()) == {"rival"}
+    manager.swap_voice("ja"); swapped = store.active_profile()
+    assert swapped["voices"]["ja"]["candidate"]["s1"] == "full1" and swapped["voices"]["en"]["candidate"]["s1"] == "base1" and set(swapped["votes"].values()) == {"chosen"}
+
+    # 時間切れでも、基準の声と今の声は必ず測る。始めてすぐ仕上げても、今の良い声を失わない
+    job = prepare(minutes=0.000001)
+    for voice, score in ((swapped["voices"]["ja"], .80), (swapped["voices"]["en"], .75)):
+        now["scores"][(place(voice, "s1", gsv_runtime.S1_BASE), place(voice, "s2", gsv_runtime.S2G_BASE))] = score
+    result = O.optimize(job, rows.append, W.write_json)
+    assert result["random_rounds"] == 0 and store.active_profile()["id"] == job.id
+    assert result["tried"] <= 3 and all(c["ref"].startswith("previous_") for c in result["chosen"].values()), result["chosen"]
+
+
+def by_prosody():
+    O.PROSODY_PAIRS = 99
+    first_voice()
+    # 同じ文の本人の録音が足りる言語では、類似度ではなく抑揚の近さで読み方を選び、いままでの声を聞き比べの相手にする
+    O.PROSODY_PAIRS, now["irodori"], now["pitch"] = 3, True, {"tuned": .9, "base": .5}
+    job = prepare()
+    place_now(); before = store.active_profile()
+    result = O.optimize(job, rows.append, W.write_json); profile = store.active_profile()
+    assert result["chosen"]["ja"]["reader"] == "tuned" and "reader" not in result["chosen"]["en"], result["chosen"]
+    files = profile["voices"]["ja"]["reader_files"]
+    assert (store.root / files["adapter"]).is_file() and files["style"] and all((store.root / f).is_file() for f in files["style"] + files["timbre"])
+    assert store.reader(profile["voices"]["ja"])["pace"] == files["pace"]
+    assert profile["rivals"]["ja"]["candidate"]["ref"] == "previous_ja" and profile["comparison"]["ja-0"]["traits"]["chosen"]["similarity"] == .8
+    # 組み込んだ声も、次の自動改善で「いままでの声」として引き継ぐ。声質が大きく悪い候補は、抑揚が近くても採らない
+    now["pitch"], now["reader_score"] = {"tuned": .9, "base": .99}, .80
+    job = prepare(minutes=0.000001); place_now()
+    result = O.optimize(job, rows.append, W.write_json)
+    assert result["chosen"]["ja"]["reader"] == "previous_ja" and store.active_profile()["voices"]["ja"]["reader_files"]["pace"] == files["pace"]
+    store.save_profile("old", before); now["reader_score"] = .60
+    job = prepare(); place_now()
+    result = O.optimize(job, rows.append, W.write_json)
+    assert not result["chosen"]["ja"].get("reader"), "声質が大きく下がった候補を採った"
+
+
+def few_recordings():
+    O.PROSODY_PAIRS = 99
+    first_voice()
+    now["irodori"] = True
+    # 検証用の録音が足りないときは学習用の文で補い、その文を覚えた読み方の重みは候補にしない
+    O.PROSODY_PAIRS, now["reader_score"], now["pitch"] = 8, .80, {"tuned": .9, "base": .5}
+    job = prepare(); place_now()
+    result = O.optimize(job, rows.append, W.write_json)
+    assert result["chosen"]["ja"]["reader"] == "tuned" and result["wavs"], result["chosen"]
+    keys = {n.split("/")[0] for n in result["wavs"] if "/validation_ja_" in n}
+    assert O._key({"s1": "full1", "s2": "full2", "ref": "c0", "options": {}}) not in keys, "答えを覚えた重みを比べた"
+    # 最初の種だけ点が高い候補は、種を変えて測り直した時点で落ちる
+    before = store.profiles()[0]; store.save_profile("again", before)
+    O.PROSODY_PAIRS, now["pitch"] = 3, {"tuned": .9, "base": (.99, .1)}
+    job = prepare(); place_now()
+    result = O.optimize(job, rows.append, W.write_json)
+    assert result["chosen"]["ja"]["reader"] == "tuned" and len(result["confirmed"]["ja"]) >= 3, (result["chosen"], result["confirmed"])
+
+
+def rules():
+    # 本人の好みは、回答が5つ以上で8割以上そろったときだけ使う
+    voice = lambda **c: {"candidate": {"s1": "base1", "s2": "full2", "ref": "r", "options": {}, **c}}
+    rated = lambda n, other: {"voices": {"ja": voice(s1="quarter1")}, "rivals": {"ja": voice()}, "votes": {f"ja-{i}": "chosen" if i < n else other for i in range(6)}}
+    assert O.preferences([rated(5, "rival")]) == [("ja", {"s1": "base"})]
+    assert O.preferences([rated(4, "rival")]) == [] and O.preferences([rated(4, "same")]) == []
+    # 文の分割と、声が出ていない生成結果の検出
+    from voice_studio import speech_check as C
+    assert C.split_sentences("「はい。」と彼は言った。そうですか！？では行きましょう。", "ja")[-1].endswith("では行きましょう。")
+    assert C.split_sentences('He paid 3.5 dollars. "Is that really so?" she asked.', "en")[0] == "He paid 3.5 dollars."
+    long = "朝早く起きて、" * 20 + "出かけました。"
+    assert "".join(C.split_sentences(long, "ja")) == long and max(map(len, C.split_sentences(long, "ja"))) <= 100
+    sentence, tone = "来週の日曜日は、久しぶりに一緒に出かける予定です。", np.sin(np.arange(16000 * 3) / 9).astype("float32") * .2
+    assert C.badness(C.measure(tone, 16000, sentence, "ja"), "ja") == 0
+    assert C.badness(C.measure(tone * 1e-5, 16000, sentence, "ja"), "ja") > 0, "無音を見逃した"
+    assert C.badness(C.measure(np.where(np.arange(48000) < 14000, tone, tone * .01), 16000, sentence, "ja"), "ja") > 0, "途中で消える声を見逃した"
+    assert abs(np.abs(C.level(tone * .1, 16000)).max() - np.abs(C.level(tone, 16000)).max()) < 1e-4 and np.abs(C.level(tone * 5, 16000)).max() < .9
+    from voice_studio.metrics import _kana
+    from voice_studio.reading import fix_reading
+    for text, expected in {"昨日は一日中家で過ごした。": "ジューイエデ", "午前中家にいた。": "チューイエニ", "五分ほど待つ。": "ゴフンホド", "あと5分で着く。": "ゴフンデ", "二十五分で着く。": "ニジューゴフンデ", "勝負は五分五分だ。": "ゴブゴブ", "作家の家で会った。": "サッカノイエデ"}.items():
+        assert expected in _kana(fix_reading(text, "ja")).replace("・", ""), (text, _kana(fix_reading(text, "ja")))
+
+
+[by_similarity, by_prosody, few_recordings, rules][int(sys.argv[1]) - 1]()

@@ -21,6 +21,8 @@ def main() -> None:
         loaded = [Path(p) if p else base for p, base in zip(sys.argv[1:3], (S1_BASE, S2G_BASE))]
         device = "cuda" if torch.cuda.is_available() else "cpu"
         synth = Synthesizer(device, s1=loaded[0], s2=loaded[1])
+        if "--reader" in sys.argv:  # 最初の生成を待たせないよう、準備のうちに読み込む
+            synth.load_reader()
     except Exception as exc:
         reply(event="fatal", error=str(exc) if isinstance(exc, FileNotFoundError) else f"{type(exc).__name__}: {exc}")
         raise
@@ -34,7 +36,7 @@ def main() -> None:
                     loaded[index] = None
                     load(str(wanted[index]))
                     loaded[index] = wanted[index]
-            rate, audio, seconds = synth.synthesize(job["text"], job["language"], Path(job["ref"]), job["ref_text"], job["ref_language"], **job.get("options", {}))
+            rate, audio, seconds = synth.synthesize(job["text"], job["language"], Path(job["ref"]), job["ref_text"], job["ref_language"], reader=job.get("reader"), **job.get("options", {}))
             target = Path(job["out"])
             temporary = target.with_suffix(".part")
             sf.write(temporary, audio, rate, format="WAV", subtype="PCM_16")

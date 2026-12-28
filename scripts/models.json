@@ -1,5 +1,9 @@
 {
-  "engine": {"repo": "https://github.com/RVC-Boss/GPT-SoVITS.git", "commit": "6d51ffceafbf240145619af4c92408a6e54b7924", "license": "MIT"},
+  "engines": [
+    {"dir": "GPT-SoVITS", "repo": "https://github.com/RVC-Boss/GPT-SoVITS.git", "commit": "6d51ffceafbf240145619af4c92408a6e54b7924", "license": "MIT"},
+    {"dir": "Irodori-TTS", "repo": "https://github.com/Aratako/Irodori-TTS.git", "commit": "5de67f5f113cd91913f0399bb46b5576a4be20f1", "license": "MIT"},
+    {"dir": "dacvae", "repo": "https://github.com/facebookresearch/dacvae.git", "commit": "414c20785fc3a28373073ea8ef7a1316eeeaca6e", "license": "Apache-2.0"}
+  ],
   "models": [
     {"repo": "lj1995/GPT-SoVITS", "revision": "8f8857563c040d542de108a2c18b0425abd6c9c5", "license": "MIT", "dir": "gpt-sovits", "files": {
       "s1v3.ckpt": "87133414860ea14ff6620c483a3db5ed07b44be42e2c3fcdad65523a729a745a",
@@ -12,7 +16,15 @@
     {"repo": "deepdml/faster-whisper-large-v3-turbo-ct2", "revision": "4df90f75321148c3a29a9e2351b7ddf8f5b115a8", "license": "MIT", "dir": "faster-whisper-large-v3-turbo", "files": {
       "model.bin": "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da", "config.json": null, "preprocessor_config.json": null, "tokenizer.json": null, "vocabulary.json": null}},
     {"repo": "Wespeaker/wespeaker-voxceleb-resnet34-LM", "revision": "f0c48c298fd835726c27956a5d617bad7115627e", "license": "CC-BY-4.0", "dir": "wespeaker-resnet34-lm", "files": {
-      "voxceleb_resnet34_LM.onnx": "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068"}}
+      "voxceleb_resnet34_LM.onnx": "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068"}},
+    {"repo": "Aratako/Irodori-TTS-v5-Small", "revision": "041d283300abd513046421c706165700e0b2c1dd", "license": "MIT", "dir": "irodori", "files": {
+      "tokenizer/tokenizer.json": "49db3a9c8fd42d33e573900414a3533867ba50119853cea8efeca9c451b2d785",
+      "tokenizer/tokenizer_config.json": "f099107fde98d0c2d77a759f0f0212ae941ae2c55251be1f95147e0d0a9dc877"},
+      "halved": {"model.safetensors": ["2f586748437a555f8d319b4c9b80c17563a50542715a6565ac351022c35ba718", "d35468238a8824f1e7be42f0a03e1ef0bb448aa9b733cc570771434cbfcc9eb9"]}},
+    {"repo": "Aratako/Semantic-DACVAE-Japanese-32dim", "revision": "2ad9673b0a5e8c81a387e50fe5a83b5d9af97444", "license": "MIT", "dir": "dacvae", "files": {
+      "weights.pth": "db120339c5ee7eca1912cdf29bc612b947a0808e69c3cebfb4936b45a762c1d5"}},
+    {"url": "https://github.com/tarepan/SpeechMOS/releases/download/v1.0.0/", "license": "MIT", "dir": "utmos22", "files": {
+      "utmos22_strong_step7459_v1.pt": "38aa51ab79e2a4e09a1449758a4b37e9cbb2e8235a49662a732d33a9ba1e9bff"}}
   ],
   "nltk": ["averaged_perceptron_tagger_eng", "averaged_perceptron_tagger", "cmudict"]
 }
