@@ -37,6 +37,7 @@ function App() {
         </nav>
       </header>
       {error && <p className="notice error banner" role="alert">{error}</p>}
+      {state?.notice && <p className="notice warning banner" role="status">{state.notice}</p>}
       {state && (
         <main>
           <div hidden={tab !== "learn"}><Learn state={state} refresh={refresh} visible={tab === "learn"} /></div>

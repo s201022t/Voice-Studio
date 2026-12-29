@@ -26,7 +26,7 @@ mimetypes.add_type("text/javascript", ".js")  # Windowsのレジストリ設定�
 PORT = int(os.environ.get("VOICE_STUDIO_PORT", "8765"))
 HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 MAX_TEXT = 3000
-store = Store()
+store = Store(guard=True)
 manager: Manager
 
 
@@ -100,6 +100,7 @@ def state():
             "metrics": (profile["metrics"].get("test") if "test" in profile["metrics"] else None),
             "variants": {k: v["variant"] for k, v in profile["voices"].items()}, "comparison": comparison(profile)},
         "engine": manager.synth.state,
+        "notice": store.notice,
     }
 
 

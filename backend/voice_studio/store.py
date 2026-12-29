@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import sqlite3
 import time
 import uuid
@@ -23,15 +25,74 @@ CREATE TABLE IF NOT EXISTS profiles(
 """
 
 
+COPIES = 7  # 台帳の控えを残す数
+
+
 class Store:
-    def __init__(self, root: Path = LOCAL_DATA):
+    def __init__(self, root: Path = LOCAL_DATA, guard: bool = False):
+        """guardは、アプリ本体が起動するときだけ指定する。台帳の破損を調べ、壊れていれば控えから戻す。"""
         self.root = Path(root)
+        self.notice: str | None = None
         for name in ("clips", "features", "jobs", "profiles", "outputs"):
             (self.root / name).mkdir(parents=True, exist_ok=True)
-        self.path = self.root / "studio.sqlite3"
+        self.path, self.copies = self.root / "studio.sqlite3", self.root / "backup" / "daily"
+        if guard and self.path.is_file() and not self._healthy(self.path):
+            self._restore()
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+        if guard:
+            self.back_up()
+
+    # --- 台帳の控え ---
+    @staticmethod
+    def _healthy(path: Path) -> bool:
+        connection = None
+        try:
+            connection = sqlite3.connect(path, timeout=15)
+            tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            return connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok" and tables >= {"clips", "jobs", "profiles"}
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc) or "busy" in str(exc):  # 使用中なだけで、壊れてはいない
+                raise
+            return False
+        except sqlite3.DatabaseError:
+            return False
+        finally:
+            if connection:
+                connection.close()
+
+    def back_up(self) -> None:
+        """1日に1つ、その日の最新の状態を控える。録音と重みは大きいので含まない。"""
+        self.copies.mkdir(parents=True, exist_ok=True)
+        target = self.copies / time.strftime("studio-%Y%m%d.sqlite3")
+        part = target.with_suffix(".part")
+        part.unlink(missing_ok=True)
+        with self.db() as db:
+            copy = sqlite3.connect(part)
+            try:
+                db.backup(copy)
+                copy.execute("PRAGMA journal_mode=DELETE")
+            finally:
+                copy.close()
+        os.replace(part, target)
+        for old in sorted(self.copies.glob("studio-*.sqlite3"))[:-COPIES]:
+            old.unlink()
+
+    def _restore(self) -> None:
+        """壊れた台帳は消さずによけておき、壊れていない一番新しい控えに戻す。"""
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        good = next((c for c in sorted(self.copies.glob("studio-*.sqlite3"), reverse=True) if self._healthy(c)), None)
+        for suffix in ("", "-wal", "-shm"):
+            file = self.path.with_name(self.path.name + suffix)
+            if file.exists():
+                os.replace(file, self.path.with_name(f"studio.broken-{stamp}.sqlite3{suffix}"))
+        if good:
+            shutil.copyfile(good, self.path)
+            day = good.stem.removeprefix("studio-")
+            self.notice = f"録音と声の一覧が壊れていたため、{int(day[4:6])}月{int(day[6:])}日の控えに戻しました。その後に追加した録音は一覧にありません。"
+        else:
+            self.notice = "録音と声の一覧が壊れていて、控えもありませんでした。録音のファイルは保存先に残っています。"
 
     @contextmanager
     def db(self):
@@ -131,6 +192,7 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             db.execute("UPDATE profiles SET active=0")
             db.execute("INSERT OR REPLACE INTO profiles VALUES(?,?,1,?)", (profile_id, json.dumps(data, ensure_ascii=False), time.time()))
+        self.back_up()
 
     def active_profile(self) -> dict | None:
         with self.db() as db:

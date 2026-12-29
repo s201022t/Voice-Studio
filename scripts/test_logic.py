@@ -202,6 +202,18 @@ def rules():
     rated = lambda n, other: {"voices": {"ja": voice(s1="quarter1")}, "rivals": {"ja": voice()}, "votes": {f"ja-{i}": "chosen" if i < n else other for i in range(6)}}
     assert O.preferences([rated(5, "rival")]) == [("ja", {"s1": "base"})]
     assert O.preferences([rated(4, "rival")]) == [] and O.preferences([rated(4, "same")]) == []
+    # 台帳の控えと、壊れたときの復元
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        first = Store(Path(folder), guard=True)
+        first.save_profile("voice", {"voices": {}})
+        for damage in (lambda b: b"x" * len(b), lambda b: b[:len(b) // 2], lambda b: b""):
+            for extra in Path(folder).glob("studio.sqlite3-*"):
+                extra.unlink()
+            first.path.write_bytes(damage(first.path.read_bytes()))
+            again = Store(Path(folder), guard=True)
+            assert again.notice and [p["id"] for p in again.profiles()] == ["voice"], "控えから戻らない"
+            assert Store(Path(folder), guard=True).notice is None
+        assert len(list(Path(folder).glob("studio.broken-*"))) >= 1, "壊れた台帳を残していない"
     # 文の分割と、声が出ていない生成結果の検出
     from voice_studio import speech_check as C
     assert C.split_sentences("「はい。」と彼は言った。そうですか！？では行きましょう。", "ja")[-1].endswith("では行きましょう。")
