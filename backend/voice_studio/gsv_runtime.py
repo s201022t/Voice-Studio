@@ -28,7 +28,7 @@ LANGUAGES = {"ja": "ja", "en": "en"}
 
 # 声が出ないまま終わることが約7%ある。検査で見つけたら種を変えて作り直す。
 SEEDS = (1234, 7, 21, 42)
-PAUSE_SEC = 0.25
+PAUSE_SEC, PARAGRAPH_SEC = 0.25, 0.7
 
 _ready = False
 
@@ -147,8 +147,9 @@ class Synthesizer:
         if check and "seed" in options:
             seeds += [seed for seed in SEEDS if seed != options["seed"]]
         started, parts, self.doubtful = time.perf_counter(), [], []
-        sentences = speech_check.split_sentences(text, language) or [text]
-        for index, sentence in enumerate(sentences):
+        paragraphs = [found for line in text.splitlines() if (found := speech_check.split_sentences(line, language))] or [[text]]
+        sentences = [(sentence, sentence is found[-1]) for found in paragraphs for sentence in found]
+        for index, (sentence, closing) in enumerate(sentences):
             best, spoken = None, fix_reading(sentence, language)
             for seed in seeds if check else seeds[:1]:
                 if reader:
@@ -168,7 +169,7 @@ class Synthesizer:
                 audio = audio[: end + int(rate * 0.2)].copy()  # 文末の余韻を残し、間を一定にする
                 fade = min(len(audio), int(rate * 0.02))
                 audio[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
-                audio = np.concatenate([audio, np.zeros(int(rate * PAUSE_SEC), dtype=np.float32)])
+                audio = np.concatenate([audio, np.zeros(int(rate * (PARAGRAPH_SEC if closing else PAUSE_SEC)), dtype=np.float32)])
             parts.append(audio)
             if on_part:  # 音量は、ここまでの全体でそろえる。最後にそろえ直す全体の音量にほぼ一致する
                 on_part(speech_check.level(np.concatenate(parts), rate)[-len(audio):], rate)

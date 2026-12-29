@@ -98,7 +98,7 @@ def fit_reader(items: list[dict], cache: Path, out_path: Path, steps: int, log=p
     def references(row: dict, chance: random.Random):
         limit, picked, size = chance.uniform(*REFERENCE_SECONDS) * 25, [], 0
         for other in chance.sample(train, len(train)):
-            if other is row:
+            if other["id"] == row["id"]:
                 continue
             picked.append(other["latent"])
             size += len(other["latent"])

@@ -71,9 +71,11 @@ def damage(change) -> None:
     good = file.read_bytes()
     manager.synth.stop()
     change(file)
-    entry = speak()
+    try:
+        entry = speak()
+    finally:
+        file.write_bytes(good)
     assert entry["status"] == "failed" and any(w in entry["error"] for w in ("壊れて", "ありません")), entry["error"]
-    file.write_bytes(good)
 
 
 def broken() -> None:

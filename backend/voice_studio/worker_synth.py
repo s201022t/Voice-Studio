@@ -27,7 +27,10 @@ def explain(exc: Exception) -> str:
     if getattr(exc, "errno", None) == errno.ENOSPC or getattr(exc, "winerror", None) == 112 or shutil.disk_usage(LOCAL_DATA).free < 20 * 1024**2:
         return "保存先の空き容量が足りません。不要なファイルを片付けてから、もう一度お試しください。"
     if isinstance(exc, FileNotFoundError):
-        return f"必要なファイルがありません（{Path(exc.filename).name}）。" if exc.filename else text
+        if re.search(r"[ぁ-ん]", text):
+            return text
+        name = Path(exc.filename or text.split(": ", 1)[-1]).name
+        return f"必要なファイルがありません（{name}）。声の学習を続きからやり直すと、作り直せます。"
     if type(exc).__name__ in ("SafetensorError", "UnpicklingError", "EOFError") or "zip archive" in text or "PytorchStreamReader" in text:
         return "モデルか声のファイルが壊れています。setup.ps1 をもう一度実行してください。直らなければ、声の学習を続きからやり直してください。"
     return text if re.search(r"[ぁ-ん]", text) else f"音声を作れませんでした（{type(exc).__name__}）。もう一度お試しください。"
