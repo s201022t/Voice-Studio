@@ -84,7 +84,8 @@ def comparison(profile: dict) -> dict:
             result[language] = {
                 "trials": [{"id": n, "text": profile["comparison"][n]["text"], "answered": bool(v)} for n, v in zip(names, votes)],
                 "result": {k: votes.count(k) for k in ("chosen", "rival", "same")} if done else None,
-                "rival_variant": profile["rivals"][language]["variant"] if done else None,
+                # 同じ声を違う版のアプリで作った聞き比べでは、切り替える先がない
+                "rival_variant": profile["rivals"][language]["variant"] if done and profile["rivals"][language] != profile["voices"][language] else None,
             }
     return result
 

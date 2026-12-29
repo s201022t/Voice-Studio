@@ -38,7 +38,7 @@ export function Compare({ profile, refresh }: { profile: Profile; refresh: () =>
       {languages.map((lang) => {
         const { trials, result, rival_variant } = profile.comparison[lang]!;
         if (result) {
-          const switchable = result.rival > result.chosen;
+          const switchable = rival_variant && result.rival > result.chosen;
           return (
             <div key={lang}>
               <p>{NAMES[lang]}　現在の声 {result.chosen}、もう一方 {result.rival}、同じ {result.same}</p>
