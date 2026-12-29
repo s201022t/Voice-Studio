@@ -1,9 +1,13 @@
 """生成用の常駐プロセス。標準入力でJSONを1行受け取り、標準出力にJSONを1行返す。"""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import queue
 import sys
+import threading
+import time
 from pathlib import Path
 
 
@@ -12,32 +16,54 @@ def main() -> None:
     os.dup2(2, 1)  # 上流のprintがプロトコルに混ざらないようにする
     sys.stdin.reconfigure(encoding="utf-8")
     reply = lambda **row: channel.write(json.dumps(row, ensure_ascii=False) + "\n")  # noqa: E731
+    started = time.perf_counter()
+    note = lambda step: print(f"[準備] {step} {time.perf_counter() - started:.1f}秒", file=sys.stderr, flush=True)  # noqa: E731
     try:
         import soundfile as sf
         import torch
 
-        from .gsv_runtime import S1_BASE, S2G_BASE, Synthesizer
+        from .gsv_runtime import Synthesizer
 
-        loaded = [Path(p) if p else base for p, base in zip(sys.argv[1:3], (S1_BASE, S2G_BASE))]
+        note("基本の部品")
         device = "cuda" if torch.cuda.is_available() else "cpu"
-        synth = Synthesizer(device, s1=loaded[0], s2=loaded[1])
-        if "--reader" in sys.argv:  # 最初の生成を待たせないよう、準備のうちに読み込む
+        warm = json.loads(sys.argv[1])  # アプリで使う声の設定（言語ごと）
+        reading = all(voice["reader"] for voice in warm.values())
+        first = next(iter(warm.values()))
+        synth = Synthesizer(device, s1=first["s1"] or None, s2=first["s2"] or None, reading=reading)
+        note("声質のモデル")
+        if reading:
             synth.load_reader()
+            note("読み方のモデル")
+        later = list(warm.items())
+        prepare = lambda language, voice: (synth.warm(language, voice), note(f"{language}の試し読み"))  # noqa: E731
+        prepare(*later.pop(0))  # 最初の1文を待たせないよう、特徴と辞書もここで用意する
     except Exception as exc:
         reply(event="fatal", error=str(exc) if isinstance(exc, FileNotFoundError) else f"{type(exc).__name__}: {exc}")
         raise
     reply(event="ready", device=device)
-    for line in sys.stdin:
+    jobs: queue.Queue = queue.Queue()
+    threading.Thread(target=lambda: ([jobs.put(line) for line in sys.stdin], jobs.put(None)), daemon=True).start()
+    while True:
+        try:
+            line = jobs.get(timeout=5 if later else None)
+        except queue.Empty:  # 5秒間頼まれごとがなければ、もう1つの言語も用意する。失敗しても、使うときに改めて読み込む
+            with contextlib.suppress(Exception):
+                prepare(*later.pop(0))
+            continue
+        if line is None:
+            break
         job = json.loads(line)
         try:
-            wanted = [Path(job["s1"] or S1_BASE), Path(job["s2"] or S2G_BASE)]  # 言語ごとに使う重みが違うことがある
-            for index, load in enumerate((synth.tts.init_t2s_weights, synth.tts.init_vits_weights)):
-                if wanted[index] != loaded[index]:
-                    loaded[index] = None
-                    load(str(wanted[index]))
-                    loaded[index] = wanted[index]
-            rate, audio, seconds = synth.synthesize(job["text"], job["language"], Path(job["ref"]), job["ref_text"], job["ref_language"], reader=job.get("reader"), **job.get("options", {}))
-            target = Path(job["out"])
+            synth.use(job["s1"] or None, job["s2"] or None)
+            target, count = Path(job["out"]), 0
+
+            def on_part(audio, rate):
+                nonlocal count
+                sf.write(target.with_name(f"{target.stem}_{count}.wav"), audio, rate, format="WAV", subtype="PCM_16")
+                reply(event="part", id=job["id"], seconds=len(audio) / rate)
+                count += 1
+
+            rate, audio, seconds = synth.synthesize(job["text"], job["language"], Path(job["ref"]), job["ref_text"], job["ref_language"], reader=job.get("reader"), on_part=on_part, **job.get("options", {}))
             temporary = target.with_suffix(".part")
             sf.write(temporary, audio, rate, format="WAV", subtype="PCM_16")
             os.replace(temporary, target)

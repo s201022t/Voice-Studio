@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, post, type Language, type Speech, type State } from "./api";
+import { useLive } from "./live";
 
 const LIMIT = 3000;
 
@@ -27,12 +28,15 @@ export function Read({ state, openLearn, visible }: { state: State; openLearn: (
         setError((e as Error).message);
         setSpeech(null);
       }
-    }, 700);
+    }, 250);
     return () => clearInterval(timer);
   }, [running, id]);
-  useEffect(() => {
-    if (speech?.status === "done") void audio.current?.play().catch(() => undefined);
-  }, [speech?.status, id]);
+  const live = useLive(speech, (at, playing) => {
+    const player = audio.current;
+    if (!player) return;
+    player.currentTime = at;
+    if (playing) void player.play().catch(() => undefined);
+  });
 
   const usable = visible && !training && state.profile !== null;
   useEffect(() => {
@@ -43,10 +47,12 @@ export function Read({ state, openLearn, visible }: { state: State; openLearn: (
     if (running || !text.trim() || text.length > LIMIT) return;
     setError("");
     audio.current?.pause();
+    live.prepare();
     try {
       setNow(Date.now());
       setSpeech(await post<Speech>("/speech", { text, language }));
     } catch (e) {
+      live.stop();
       setError((e as Error).message);
     }
   };
@@ -80,16 +86,17 @@ export function Read({ state, openLearn, visible }: { state: State; openLearn: (
         {running
           ? <button onClick={() => post(`/speech/${id}/cancel`).catch((e: Error) => setError(e.message))}>取り消す</button>
           : <button className="primary" disabled={!text.trim() || text.length > LIMIT || training} onClick={generate}>音声を生成</button>}
+        {live.playing && <button onClick={live.toggle}>{live.paused ? "再生を続ける" : "一時停止"}</button>}
         <span className="muted" aria-live="polite">
           {running
-            ? `${speech.engine === "loading" ? "音声エンジンを準備しています（1～5分）" : "生成しています"}　${elapsed}秒`
-            : training ? "学習中は生成できません" : speech?.status === "canceled" ? "取り消しました" : state.engine === "loading" ? "音声エンジンを準備しています（1～5分）。先に文章を入力できます" : <><kbd>Ctrl</kbd> + <kbd>Enter</kbd> でも生成できます</>}
+            ? `${speech.engine === "loading" ? "音声エンジンを準備しています（1分ほど）" : live.playing ? "できた文から再生しています。残りを生成中" : "生成しています"}　${elapsed}秒`
+            : training ? "学習中は生成できません" : speech?.status === "canceled" ? "取り消しました" : state.engine === "loading" ? "音声エンジンを準備しています（1分ほど）。先に文章を入力できます" : <><kbd>Ctrl</kbd> + <kbd>Enter</kbd> でも生成できます</>}
         </span>
       </div>
       {error && <p className="notice error" role="alert">{error}</p>}
       {speech?.status === "done" && (
         <div className="player">
-          <audio ref={audio} controls src={`/api/speech/${speech.id}/audio`} />
+          <audio ref={audio} controls onPlay={live.stop} src={`/api/speech/${speech.id}/audio`} />
           <a className="button" href={`/api/speech/${speech.id}/audio`} download={`voice-${speech.language}-${new Date(speech.started * 1000).toISOString().slice(0, 19).replace(/[T:]/g, "-")}.wav`}>WAVを保存</a>
           <p className="muted" lang={speech.language}>{speech.text.length > 80 ? `${speech.text.slice(0, 80)}…` : speech.text}</p>
           {!!speech.doubtful?.length && (

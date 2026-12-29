@@ -32,6 +32,13 @@ def _env() -> dict:
     return env
 
 
+def voice_request(store: Store, profile: dict, language: str) -> dict:
+    """その言語の声を作るのに必要な設定。"""
+    voice = profile["voices"][language]
+    return {"ref": str(store.root / voice["reference"]), "ref_text": voice["reference_text"], "ref_language": voice["reference_language"],
+            "options": voice["options"], "reader": store.reader(voice), **{key: str(store.root / voice[key]) if voice[key] else "" for key in ("s1", "s2")}}
+
+
 class SynthService:
     """読み込みに1分以上かかるため、プロセスを常駐させて使い回す。"""
 
@@ -41,11 +48,11 @@ class SynthService:
         self.state, self.error, self.current = "stopped", None, None
         self._canceled: set[str] = set()
 
-    def _spawn(self, profile: dict, request: dict) -> None:
+    def _spawn(self, profile: dict) -> None:
         self.stop()
         log = (self.store.root / "synth.log").open("w", encoding="utf-8")
-        reader = ["--reader"] if any(self.store.reader(voice) for voice in profile["voices"].values()) else []
-        process = subprocess.Popen([sys.executable, "-m", "voice_studio.worker_synth", request["s1"], request["s2"], *reader], stdin=subprocess.PIPE,
+        voices = json.dumps({language: voice_request(self.store, profile, language) for language in profile["voices"]}, ensure_ascii=False)
+        process = subprocess.Popen([sys.executable, "-m", "voice_studio.worker_synth", voices], stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8", cwd=ROOT, env=_env(), creationflags=NO_WINDOW)
         log.close()
         replies: queue.Queue = queue.Queue()
@@ -65,7 +72,7 @@ class SynthService:
             process.kill()
             process.wait(15)
 
-    def _wait(self, wanted: str, timeout: float, request_id: str | None = None) -> dict:
+    def _wait(self, wanted: str, timeout: float, request_id: str | None = None, on_part=None) -> dict:
         replies, limit = self.replies, time.monotonic() + timeout
         while True:
             try:
@@ -75,6 +82,8 @@ class SynthService:
                 raise RuntimeError("時間内に応答がありませんでした。もう一度お試しください。") from None
             if reply["event"] == wanted and (request_id is None or reply.get("id") == request_id):
                 return reply
+            if reply["event"] == "part" and on_part and reply["id"] == request_id:
+                on_part(reply)
             if reply["event"] in ("error", "fatal"):
                 raise RuntimeError(reply["error"])
             if reply["event"] == "exit":
@@ -83,37 +92,37 @@ class SynthService:
                     raise Busy("生成を取り消しました。")
                 raise RuntimeError("音声エンジンが停止しました。もう一度お試しください。")
 
-    def _ensure(self, profile: dict, request: dict) -> None:
+    def _ensure(self, profile: dict) -> None:
         if not self.process or self.process.poll() is not None or self.profile_id != profile["id"]:
-            self._spawn(profile, request)
+            self._spawn(profile)
         if self.state == "loading":
             self._wait("ready", 900)
             self.state = "ready"
 
-    def warm(self, request: dict, profile: dict) -> None:
+    def warm(self, profile: dict) -> None:
         """読み上げ画面を開いた時点で読み込んでおく。失敗は次の生成時に表示する。"""
         with self.lock:
             if self.state != "loading":  # 先に生成や学習が始まった
                 return
             try:
-                self._ensure(profile, request)
+                self._ensure(profile)
             except Exception:
                 self.stop()
 
-    def run(self, request: dict, profile: dict) -> dict:
+    def run(self, request: dict, profile: dict, on_part=None) -> dict:
         with self.lock:
             request_id = request["id"]
             if request_id in self._canceled:
                 raise Busy("生成を取り消しました。")
             self.current = request_id
             try:
-                self._ensure(profile, request)
+                self._ensure(profile)
                 if request_id in self._canceled:
                     raise Busy("生成を取り消しました。")
                 self.state = "generating"
                 self.process.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
                 self.process.stdin.flush()
-                reply = self._wait("done", 1200, request_id)
+                reply = self._wait("done", 1800, request_id, on_part)
                 self.state = "ready"
                 return reply
             except Exception:
@@ -144,17 +153,13 @@ class Manager:
             store.update_job(job["id"], status="stopped", error="前回の終了時に中断されました。続きから再開できます。")
 
     # --- 生成 ---
-    def _voice(self, profile: dict, language: str) -> dict:
-        voice = profile["voices"][language]
-        return {key: str(self.store.root / voice[key]) if voice[key] else "" for key in ("s1", "s2")}
-
     def warm(self) -> None:
         with self.guard:
             job, profile = self.store.job(), self.store.active_profile()
             if not profile or (job and job["status"] in ACTIVE) or self.synth.state != "stopped":
                 return
             self.synth.state = "loading"
-        threading.Thread(target=self.synth.warm, args=(self._voice(profile, "ja"), profile), daemon=True).start()
+        threading.Thread(target=self.synth.warm, args=(profile,), daemon=True).start()
 
     def generate(self, text: str, language: str) -> dict:
         with self.guard:
@@ -167,15 +172,15 @@ class Manager:
             if any(r["status"] == "running" for r in self.requests.values()):
                 raise Busy("別の文章を生成中です。")
             request_id = uuid.uuid4().hex
-            entry = self.requests[request_id] = {"id": request_id, "status": "running", "text": text, "language": language, "started": time.time(), "error": None}
-        voice = profile["voices"][language]
-        payload = {"id": request_id, "text": text, "language": language, "ref": str(self.store.root / voice["reference"]),
-                   "ref_text": voice["reference_text"], "ref_language": voice["reference_language"], "options": voice["options"],
-                   "reader": self.store.reader(voice), **self._voice(profile, language), "out": str(self.store.root / "outputs" / f"{request_id}.wav")}
+            entry = self.requests[request_id] = {"id": request_id, "status": "running", "text": text, "language": language, "started": time.time(), "error": None, "parts": []}
+        payload = {"id": request_id, "text": text, "language": language, **voice_request(self.store, profile, language),
+                   "out": str(self.store.root / "outputs" / f"{request_id}.wav")}
 
         def work():
+            for old in (self.store.root / "outputs").glob("*_*.wav"):  # 前の文章の、できた順に再生するための控え
+                old.unlink(missing_ok=True)
             try:
-                reply = self.synth.run(payload, profile)
+                reply = self.synth.run(payload, profile, lambda part: entry["parts"].append(round(part["seconds"], 3)))
                 if entry["status"] == "running":
                     entry.update(status="done", seconds=round(reply["seconds"], 2), synth_seconds=reply["synth_seconds"], doubtful=reply["doubtful"])
             except Busy:

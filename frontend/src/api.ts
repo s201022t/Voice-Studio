@@ -23,7 +23,7 @@ export type Profile = {
   seconds: number;
 };
 export type State = { clips: Clip[]; job: Job | null; profile: Profile | null; engine: string };
-export type Speech = { id: string; status: "running" | "done" | "failed" | "canceled"; text: string; language: Language; started: number; error: string | null; seconds?: number; engine?: string; doubtful?: string[] };
+export type Speech = { id: string; status: "running" | "done" | "failed" | "canceled"; text: string; language: Language; started: number; error: string | null; seconds?: number; engine?: string; parts?: number[]; doubtful?: string[] };
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;

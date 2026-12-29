@@ -80,8 +80,17 @@ def speaker_module():
 
 
 class Synthesizer:
-    def __init__(self, device: str = "cuda", half: bool = True, s1: Path | None = None, s2: Path | None = None):
+    def __init__(self, device: str = "cuda", half: bool = True, s1: Path | None = None, s2: Path | None = None, reading: bool = False):
+        """readingは、読み方をすべてIrodoriに任せるとき。GPTなどを読み込まず、起動とVRAMを節約する。"""
         prepare()
+        self.tts = self.reader = self.voicer = None
+        self.half = half and device != "cpu"
+        self.device, self.loaded = device, [Path(s1 or S1_BASE), Path(s2 or S2G_BASE)]
+        if reading:
+            from .voicer import Voicer
+
+            self.voicer = Voicer(self.loaded[1], device, half)
+            return
         from TTS_infer_pack import TTS as tts_module
 
         speaker_module()
@@ -102,11 +111,25 @@ class Synthesizer:
             }
         )
         self.tts = tts_module.TTS(config)
-        self._references: dict = {}
-        self.reader = None
 
-    def synthesize(self, text: str, language: str, ref_wav: Path, ref_text: str, ref_language: str, check: bool = True, reader: dict | None = None, **options):
-        """readerを渡すと、読み方と抑揚をIrodori-TTSに任せ、声質だけをこのモデルで作る。"""
+    def use(self, s1: Path | None, s2: Path | None) -> None:
+        """言語や候補によって使う重みが違うとき、変わったものだけを読み込み直す。"""
+        for index, wanted in enumerate((Path(s1 or S1_BASE), Path(s2 or S2G_BASE))):
+            if wanted == self.loaded[index] or (index == 0 and self.tts is None):
+                continue
+            self.loaded[index] = None
+            if self.tts is None:
+                self.voicer.load(wanted)
+            else:
+                (self.tts.init_t2s_weights, self.tts.init_vits_weights)[index](str(wanted))
+                self.voicer = None
+            self.loaded[index] = wanted
+
+    def synthesize(self, text: str, language: str, ref_wav: Path, ref_text: str, ref_language: str, check: bool = True, reader: dict | None = None, on_part=None, **options):
+        """readerを渡すと、読み方と抑揚をIrodori-TTSに任せ、声質だけをこのモデルで作る。
+
+        on_part(音声, サンプリング周波数) は、文が1つできるたびに呼ぶ。全体を待たずに再生を始めるため。
+        """
         if language not in LANGUAGES or ref_language not in LANGUAGES:
             raise ValueError("対応言語は日本語(ja)と英語(en)のみです。")
         if not text.strip():
@@ -126,13 +149,13 @@ class Synthesizer:
         started, parts, self.doubtful = time.perf_counter(), [], []
         sentences = speech_check.split_sentences(text, language) or [text]
         for index, sentence in enumerate(sentences):
-            best = None
+            best, spoken = None, fix_reading(sentence, language)
             for seed in seeds if check else seeds[:1]:
                 if reader:
-                    rate, audio = self._read(sentence, language, seed, ref_wav, reader)
+                    rate, audio = self._read(spoken, language, seed, ref_wav, reader)
                 else:
-                    rate, audio = self._run({**request, "text": fix_reading(sentence, language), "seed": seed})
-                result = speech_check.measure(audio, rate, sentence, language)
+                    rate, audio = self._run({**request, "text": spoken, "seed": seed})
+                result = speech_check.measure(audio, rate, spoken, language)
                 score = speech_check.badness(result, language)
                 if best is None or score < best[0]:
                     best = (score, audio, result["end"])
@@ -147,44 +170,34 @@ class Synthesizer:
                 audio[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
                 audio = np.concatenate([audio, np.zeros(int(rate * PAUSE_SEC), dtype=np.float32)])
             parts.append(audio)
+            if on_part:  # 音量は、ここまでの全体でそろえる。最後にそろえ直す全体の音量にほぼ一致する
+                on_part(speech_check.level(np.concatenate(parts), rate)[-len(audio):], rate)
         return rate, speech_check.level(np.concatenate(parts), rate), time.perf_counter() - started
 
     def load_reader(self) -> None:
         if self.reader is None:
             from .irodori import Reader
 
-            self.reader = Reader("cuda" if self.tts.configs.is_half else "cpu")
+            self.reader = Reader(self.device)
+
+    def warm(self, language: str, voice: dict) -> None:
+        """準備のうちに、読み上げに使う重み、録音の特徴、辞書を用意しておく。"""
+        self.use(voice["s1"] or None, voice["s2"] or None)
+        text = {"ja": "準備ができました。", "en": "The voice is ready."}[language]
+        self.synthesize(text, language, Path(voice["ref"]), voice["ref_text"], voice["ref_language"], check=False, reader=voice["reader"], **{**voice["options"], "seed": SEEDS[0]})
 
     def _read(self, sentence: str, language: str, seed: int, ref_wav, reader: dict) -> tuple[int, np.ndarray]:
         self.load_reader()
-        rate, audio = self.reader.read(fix_reading(sentence, language), reader["style"], seed, pace=reader["pace"], adapter=reader["adapter"])
+        rate, audio = self.reader.read(sentence, reader["style"], seed, pace=reader["pace"], adapter=reader["adapter"])
         return self.revoice(audio, rate, sentence, language, [ref_wav, *reader["timbre"]])
 
     def revoice(self, audio: np.ndarray, rate: int, text: str, language: str, references: list) -> tuple[int, np.ndarray]:
         """別のモデルが読んだ音声を、読み方はそのままに、いま読み込んでいる声質の重みで話し直す。"""
-        import librosa
-        import torch
+        from .voicer import Voicer, phonemes
 
-        wave = librosa.resample(audio, orig_sr=rate, target_sr=16000)
-        wave = wave / max(1e-6, float(np.abs(wave).max())) * 0.6
-        wave = np.concatenate([wave, np.zeros(4800, np.float32)]).astype(np.float32)
-        tts = self.tts
-        specs = [self._reference(path) for path in references]
-        with torch.no_grad(), contextlib.redirect_stdout(sys.stderr):
-            wave = torch.from_numpy(wave)[None].to(tts.configs.device)
-            hidden = tts.cnhuhbert_model.model(wave.half() if tts.configs.is_half else wave)["last_hidden_state"].transpose(1, 2)
-            codes = tts.vits_model.extract_latent(hidden)[:, :1]
-            phones = tts.text_preprocessor.segment_and_extract_feature_for_text(fix_reading(text, language), LANGUAGES[language], "v2")[0]
-            voiced = tts.vits_model.decode(codes, torch.LongTensor(phones).to(tts.configs.device)[None], [s for s, _ in specs],
-                                           noise_scale=0.5, sv_emb=[v for _, v in specs])[0, 0].float().cpu().numpy()
-        return tts.configs.sampling_rate, voiced / max(1.0, float(np.abs(voiced).max()))
-
-    def _reference(self, path) -> tuple:
-        key = str(path)
-        if key not in self._references:
-            spec, wave = self.tts._get_ref_spec(key)
-            self._references[key] = (spec, self.tts.sv_model.compute_embedding3(wave))
-        return self._references[key]
+        if self.voicer is None:
+            self.voicer = Voicer.around(self.tts)
+        return self.voicer.speak(audio, rate, phonemes(text, language), references)
 
     def _run(self, request: dict) -> tuple[int, np.ndarray]:
         with contextlib.redirect_stdout(sys.stderr):

@@ -32,6 +32,9 @@ VOTES, MAJORITY = 5, 0.8  # 本人の好みとみなす回答数と割合。少�
 CONFIRM_SEEDS = (7, 99)  # 上位の候補を測り直すときの乱数の種
 FINALISTS = 5  # 測り直す読み方の種類の数
 SEARCH_SHARE = 0.75  # 探索に使う時間の割合。残りは測り直しと最終テストに使う
+# 見込みの薄い候補を途中で落とす段階（本人の録音と同じ文を何文まで比べて、上位どれだけを残すか）。
+# 68条件の実測を使った再現で、選ばれる候補の質をほぼ保ったまま、生成時間が約45%になった（TEST_RESULTS.md）。
+RUNGS = ((4, 0.5), (8, 0.5))
 PATIENCE = 2  # 続けてこの回数だけ改善がなければ打ち切る
 DEFAULT_MINUTES = 120
 LANGUAGES = ("ja", "en")
@@ -136,12 +139,7 @@ class Search:
                 continue
             if self.synth is None:
                 self.synth = Synthesizer("cuda" if torch.cuda.is_available() else "cpu", s1=wanted[0], s2=wanted[1])
-                self.loaded = wanted
-            if self.loaded[0] != wanted[0]:
-                self.synth.tts.init_t2s_weights(str(wanted[0]))
-            if self.loaded[1] != wanted[1]:
-                self.synth.tts.init_vits_weights(str(wanted[1]))
-            self.loaded = wanted
+            self.synth.use(*wanted)
             same = self.real[f"{kind}_{language}"].get(index)
             used = reader
             if reader and same:  # 同じ文の録音を手本に聞かせると、答えを見せることになる
@@ -175,8 +173,8 @@ class Search:
         for clip in clips:
             self.job.check_stop()
             if self.synth is None:
-                self.loaded = (S1_BASE, self.weights["full2"])
-                self.synth = Synthesizer("cuda", s1=self.loaded[0], s2=self.loaded[1])
+                self.synth = Synthesizer("cuda", s1=S1_BASE, s2=self.weights["full2"])
+            self.synth.use(S1_BASE, self.weights["full2"])
             wave, rate = sf.read(self.job.audio(clip), dtype="float32", always_2d=True)
             own = measure(wave.mean(axis=1), rate, clip["sentence"], clip["language"])["speed"]
             settings = {"adapter": self.adapters[name], "style": [p for p in self.style[language] if p.stem != clip["id"]], "timbre": [], "pace": 1.0}
@@ -189,7 +187,7 @@ class Search:
         """生成と音声認識を同時にメモリへ載せない（RAM 8GB、VRAM 4GB）。"""
         import torch
 
-        self.synth = self.loaded = None
+        self.synth = None
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -220,14 +218,45 @@ class Search:
             self.overall = self.overall or Overall()
             audio = prosody.load(self.out / name)
             row["natural"] = round(self.overall.score(audio), 3)
-            if index in real:
-                if real[index] not in self.curves:
-                    wave = prosody.load(real[index])
-                    self.curves[real[index]] = (wave, prosody.track(wave))
-                curve = prosody.track(audio)
-                row["prosody"] = {k: round(v, 3) for k, v in {**prosody.describe(curve, self.sentences[kind][language][index], language),
-                                                               **prosody.compare(audio, curve, *self.curves[real[index]])}.items()}
+            if index in real and "prosody" not in row:
+                row["prosody"] = self.intonation(audio, real[index], self.sentences[kind][language][index], language)
             self.save()
+
+    def intonation(self, audio, real: Path, text: str, language: str) -> dict:
+        """同じ文の本人の録音との、抑揚の比較。"""
+        from . import prosody
+
+        if real not in self.curves:
+            wave = prosody.load(real)
+            self.curves[real] = (wave, prosody.track(wave))
+        curve = prosody.track(audio)
+        return {k: round(v, 3) for k, v in {**prosody.describe(curve, text, language), **prosody.compare(audio, curve, *self.curves[real])}.items()}
+
+    def screen(self, candidates: list[dict], language: str) -> list[dict]:
+        """少ない文だけで比べて、見込みの薄い候補を落とす。残った候補だけを全部の文で測る。"""
+        from . import prosody
+
+        real, live = self.real[f"validation_{language}"], candidates
+        order = random.Random(1234).sample(sorted(real), len(real))
+        for count, share in RUNGS:
+            if len(live) <= 2 or count >= len(order):
+                break
+            scores = {}
+            for candidate in live:
+                if self.expired():
+                    return []
+                self.generate(candidate, language, only=order[:count])
+                names, fits = self.names(candidate, language, "validation"), []
+                for index in order[:count]:
+                    row = self.state["wavs"][names[index]]
+                    if "prosody" not in row:
+                        row["prosody"] = self.intonation(prosody.load(self.out / names[index]), real[index], self.sentences["validation"][language][index], language)
+                    fits.append(row["prosody"].get("pitch_fit", 0.0))
+                scores[_key(candidate)] = float(np.mean(fits))
+            self.save()
+            keep = set(sorted(scores, key=lambda key: -scores[key])[: max(2, round(len(live) * share))])
+            live = [c for c in live if _key(c) in keep]
+        return live
 
     def pitch(self, candidate: dict, language: str, kind: str = "validation") -> np.ndarray:
         """文ごとの、高さの動きの本人との近さ（一致相関係数）。声が検出できない文は最低点とする。"""
@@ -273,6 +302,12 @@ class Search:
         for lang, items in candidates.items():
             self.seen.setdefault(lang, {}).update({_key(c): c for c in items})
         order = sorted(((c, lang) for lang in candidates for c in candidates[lang]), key=lambda x: (x[0] not in required, x[0].get("reader") or "", x[0]["s1"], x[0]["s2"], x[0]["ref"]))
+        for language in candidates:
+            if self.by_prosody(language):
+                rest = [c for c, lang in order if lang == language and c not in required and not self.complete(c, language)]
+                kept = self.screen(rest, language)
+                dropped = [c for c in rest if c not in kept]
+                order = [(c, lang) for c, lang in order if lang != language or c not in dropped]
         for candidate, language in order:
             if self.expired() and candidate not in required:
                 continue

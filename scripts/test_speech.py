@@ -1,6 +1,7 @@
 """新しい文を多数生成し、読み違いと途切れの頻度を測る（実モデル。GPUとCPUを使う）。
 
-使い方: python scripts/test_speech.py 保存先フォルダ [--raw] [--profile ID] [--seeds 99,7]
+使い方: python scripts/test_speech.py 保存先フォルダ [--numbers] [--raw] [--profile ID] [--seeds 99,7]
+  --numbers  数字、記号、型番を含む文を使う
   --raw      検査と作り直しをせず、最初の生成結果をそのまま測る
   --profile  使用中の声ではなく、保存してある別の声を使う（版の比較用）
 """
@@ -64,6 +65,45 @@ TEXTS["en"] += """Thank you.
 Are you sure?
 Let me try again.
 There used to be a small bookstore in my town. The owner was a quiet man, but he would talk happily for hours about the books he loved. I stopped by almost every day after school and read until it got dark. The store is gone now, but the smell of old paper still takes me back.""".split("\n")
+# 数字、記号、型番を含む文（--numbers）。
+NUMBERS = {
+    "ja": """2026年12月29日は、火曜日です。
+売り上げは前の年より20.5%増えました。
+お会計は1,500円になります。
+3人で1本ずつ、合計3本買いました。
+電車は午前7時05分に出発します。
+新しいVersion 2.5では、不具合が直りました。
+このパソコンにはGTX 970が入っています。
+今朝の気温は-3.5℃でした。
+参加者のうち、3/4の人が賛成しました。
+電話番号は03-1234-5678です。
+10～20分ほどお待ちください。
+令和8年4月1日から始まります。
+1日に3回、8時間ごとに飲んでください。
+荷物は2個で、重さは50kgです。
+昨日は9時10分に着いて、4時間待ちました。
+第3回の大会で、1位になりました。
+人口はおよそ1億2000万人です。
+ファイルの大きさは16GBもあります。
+祖父は80歳で、毎朝6時に起きます。
+会場は3階の305号室です。""".split("\n"),
+    "en": """The meeting is on December 29, 2026.
+Sales went up by 20.5% last year.
+Your total comes to $1,500.
+The train leaves at 7:05 a.m. tomorrow.
+Version 2.5 fixed most of the problems.
+My computer has a GTX 970 inside.
+It was -3.5°C this morning.
+About 3/4 of the people agreed.
+Please call me at 555-123-4567.
+It takes 10-20 minutes to get there.
+She was born in 1999 and moved here in 2005.
+We finished in 1st place out of 48 teams.
+The bag weighs 12 kg and costs $3.50.
+Room 305 is on the 3rd floor.
+More than 2,000,000 people live here.
+Dr. Smith will see you at 10:00.""".split("\n"),
+}
 
 
 def group(text: str) -> str:
@@ -83,6 +123,7 @@ def main() -> None:
     from voice_studio.gsv_runtime import Synthesizer
     from voice_studio.metrics import Recognizer
     from voice_studio.speech_check import measure
+    from voice_studio.reading import fix_reading
     from voice_studio.store import Store
 
     store = Store()
@@ -90,17 +131,13 @@ def main() -> None:
     if given("--profile"):
         profile = next(p for p in store.profiles() if p["id"] == given("--profile"))
     path = lambda value: store.root / value if value else None  # noqa: E731
-    for language, texts in TEXTS.items():
+    chosen = NUMBERS if "--numbers" in sys.argv else TEXTS
+    for language, texts in chosen.items():
         voice = profile["voices"][language]
         pair = (path(voice["s1"]), path(voice["s2"]))
-        if synth is None:
-            synth = Synthesizer(s1=pair[0], s2=pair[1])
-        elif pair != loaded:
-            synth = None
-            gc.collect()
-            torch.cuda.empty_cache()
-            synth = Synthesizer(s1=pair[0], s2=pair[1])
-        loaded = pair
+        if synth is None:  # アプリと同じ読み込み方をする
+            synth = Synthesizer(s1=pair[0], s2=pair[1], reading=all(store.reader(v) for v in profile["voices"].values()))
+        synth.use(*pair)
         reader = store.reader(voice)
         for seed in seeds:
             for index, text in enumerate(texts):
@@ -108,12 +145,12 @@ def main() -> None:
                 options = {**voice["options"], "seed": seed, **({"check": False} if raw else {})}
                 rate, audio, seconds = synth.synthesize(text, language, store.root / voice["reference"], voice["reference_text"], voice["reference_language"], reader=reader, **options)
                 sf.write(target, audio, rate)
-                items.append({"file": target.name, "language": language, "group": group(text), "text": text, "synth": round(seconds, 2), "doubtful": bool(synth.doubtful), **measure(audio, rate, text, language)})
+                items.append({"file": target.name, "language": language, "group": group(text), "text": text, "synth": round(seconds, 2), "doubtful": bool(synth.doubtful), **measure(audio, rate, fix_reading(text, language), language)})
     del synth
     gc.collect()
     torch.cuda.empty_cache()
     recognizer = Recognizer()
-    for language in TEXTS:
+    for language in chosen:
         rows = [r for r in items if r["language"] == language]
         recognizer.score_many([folder / r["file"] for r in rows], [r["text"] for r in rows], language,
                               lambda i, asr, error: rows[i].update(asr=asr, error=round(error, 4)))

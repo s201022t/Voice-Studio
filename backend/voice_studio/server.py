@@ -258,6 +258,14 @@ def speech_cancel(request_id: str):
     return {"ok": True}
 
 
+@app.get("/api/speech/{request_id}/part/{index}")
+def speech_part(request_id: str, index: int):
+    """全体を待たずに再生するための、できた文の音声。"""
+    if not 0 <= index < len(_request(request_id)["parts"]):
+        raise HTTPException(404, "この部分はまだできていません。")
+    return FileResponse(store.root / "outputs" / f"{request_id}_{index}.wav", media_type="audio/wav")
+
+
 @app.get("/api/speech/{request_id}/audio")
 def speech_audio(request_id: str):
     if _request(request_id)["status"] != "done":

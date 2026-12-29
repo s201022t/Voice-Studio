@@ -15,16 +15,18 @@ LONGEST_TAIL = 1.4
 LONGEST_TEXT = {"ja": 100, "en": 250}
 LOUDNESS, PEAK = 10 ** (-20 / 20), 10 ** (-1.5 / 20)
 _CLOSERS = "」』）)\"'”’"
+# 点が文の終わりではない略語と、名前の頭文字。
+_ABBREVIATED = re.compile(r"\b(?:Dr|Mr|Mrs|Ms|Prof|St|Mt|No|vs|Jr|Sr|Inc|Ltd|Co|Fig|Vol|approx|e\.g|i\.e|[A-Z])\.$")
 
 
 def split_sentences(text: str, language: str) -> list[str]:
     """文の終わりで区切る。短すぎる文は前後とまとめ、1回の生成を安定させる。"""
-    end = rf"(?<=[。！？!?])(?![。！？!?{_CLOSERS}])|(?<=[。！？!?][{_CLOSERS}])|\n+" if language == "ja" else rf"(?<=[.!?])\s+|(?<=[.!?][{_CLOSERS}])\s+|\n+"
+    end = rf"(?<=[。！？!?])(?![。！？!?{_CLOSERS}])|(?<=[。！？!?][{_CLOSERS}])|\n+" if language == "ja" else rf"(?<=[.!?])\s+(?![a-z])|(?<=[.!?][{_CLOSERS}])\s+(?![a-z])|\n+"
     pieces = [p.strip() for p in re.split(end, text) if p and re.search(r"\w", p)]
     shortest, joint = (8, "") if language == "ja" else (15, " ")
     result: list[str] = []
     for piece in pieces:
-        if result and (len(result[-1]) < shortest or len(piece) < shortest):
+        if result and (len(result[-1]) < shortest or len(piece) < shortest or (language == "en" and _ABBREVIATED.search(result[-1]))):
             result[-1] += joint + piece
         else:
             result.append(piece)

@@ -27,9 +27,8 @@ now = {}
 
 class Synth:
     def __init__(self, device, s1, s2):
-        self.pair, self.tts = [s1, s2], self
-    def init_t2s_weights(self, p): self.pair[0] = Path(p)
-    def init_vits_weights(self, p): self.pair[1] = Path(p)
+        self.pair = [s1, s2]
+    def use(self, s1, s2): self.pair = [Path(s1), Path(s2)]
     def synthesize(self, text, language, ref, ref_text, ref_language, reader=None, **options):
         calls["synth"] += 1
         if reader:  # 高さの動きの近さを音の大きさで表す（下のprosodyの代わりと対）
@@ -206,6 +205,7 @@ def rules():
     # 文の分割と、声が出ていない生成結果の検出
     from voice_studio import speech_check as C
     assert C.split_sentences("「はい。」と彼は言った。そうですか！？では行きましょう。", "ja")[-1].endswith("では行きましょう。")
+    assert len(C.split_sentences("Yesterday evening I met Dr. Smith at the old station. The first train leaves at 7:05 a.m. tomorrow.", "en")) == 2
     assert C.split_sentences('He paid 3.5 dollars. "Is that really so?" she asked.', "en")[0] == "He paid 3.5 dollars."
     long = "朝早く起きて、" * 20 + "出かけました。"
     assert "".join(C.split_sentences(long, "ja")) == long and max(map(len, C.split_sentences(long, "ja"))) <= 100
@@ -216,7 +216,9 @@ def rules():
     assert abs(np.abs(C.level(tone * .1, 16000)).max() - np.abs(C.level(tone, 16000)).max()) < 1e-4 and np.abs(C.level(tone * 5, 16000)).max() < .9
     from voice_studio.metrics import _kana
     from voice_studio.reading import fix_reading
-    for text, expected in {"昨日は一日中家で過ごした。": "ジューイエデ", "午前中家にいた。": "チューイエニ", "五分ほど待つ。": "ゴフンホド", "あと5分で着く。": "ゴフンデ", "二十五分で着く。": "ニジューゴフンデ", "勝負は五分五分だ。": "ゴブゴブ", "作家の家で会った。": "サッカノイエデ"}.items():
+    for text, expected in {"昨日は一日中家で過ごした。": "ジューイエデ", "午前中家にいた。": "チューイエニ", "五分ほど待つ。": "ゴフンホド", "あと5分で着く。": "ゴフンデ", "二十五分で着く。": "ニジューゴフンデ", "勝負は五分五分だ。": "ゴブゴブ", "作家の家で会った。": "サッカノイエデ",
+                           "朝の市場で野菜を買う。": "イチバデ", "市場の動向を見る。": "シジョーノ", "人気のない夜道。": "ヒトケノ", "人気のない商品。": "ニンキノ", "説明会を行った。": "ヲオコナッタ", "同じ道を行った。": "ミチヲイッタ", "辛いラーメンだ。": "カライ", "辛い別れ。": "ツライ",
+                           "財布は空だった。": "ワカラダッタ", "空の瓶を捨てる。": "カラノ", "空が晴れた。": "ソラガ", "表に出て待つ。": "オモテニ", "結果を表にまとめる。": "ヒョーニ", "大きな木の下で休む。": "キノシタ", "お腹が空いた。": "ガスイタ", "一行ずつ読む。": "イチギョー", "一行は駅に着いた。": "イッコー"}.items():
         assert expected in _kana(fix_reading(text, "ja")).replace("・", ""), (text, _kana(fix_reading(text, "ja")))
 
 
