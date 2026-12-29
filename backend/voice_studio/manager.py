@@ -287,7 +287,7 @@ class Manager:
                 code = process.wait()
             self.training = None
             if code == STOPPED:
-                self.store.update_job(job_id, status="stopped", error=None)
+                self.store.update_job(job_id, status="stopped", error=error)
                 return
             if code != 0:
                 self.store.update_job(job_id, status="failed", error=error or "学習処理が異常終了しました。続きから再開できます。")

@@ -31,15 +31,21 @@ class Job:
         import psutil
 
         from .store import Store
+        from .watch import Watch
 
         self.store = Store()
         self.id, self.dir = job_id, self.store.root / "jobs" / job_id
         self.params = self.store.job(job_id)["params"]
         parent = int(os.environ.get("VS_PARENT", "0"))
+        self._watch, self._problem = Watch(self.store.root), None
         self._parent_alive = (lambda: psutil.pid_exists(parent)) if parent else (lambda: True)
 
     def should_stop(self) -> bool:
-        return (self.dir / "stop").exists() or not self._parent_alive()
+        if self._problem is None:
+            self._problem = self._watch.problem()
+            if self._problem:
+                emit({"error": self._problem})
+        return bool(self._problem) or (self.dir / "stop").exists() or not self._parent_alive()
 
     def check_stop(self) -> None:
         from .training import Stopped

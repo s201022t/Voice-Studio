@@ -202,6 +202,18 @@ def rules():
     rated = lambda n, other: {"voices": {"ja": voice(s1="quarter1")}, "rivals": {"ja": voice()}, "votes": {f"ja-{i}": "chosen" if i < n else other for i in range(6)}}
     assert O.preferences([rated(5, "rival")]) == [("ja", {"s1": "base"})]
     assert O.preferences([rated(4, "rival")]) == [] and O.preferences([rated(4, "same")]) == []
+    # 学習の見張り: 熱ければ冷えるまで待ち、空き容量が少なければ止める
+    from voice_studio import watch
+    heats, naps = iter([90, 85, 77]), []
+    assert watch.Watch(ROOT, 0, lambda: next(heats), naps.append).problem() is None and len(naps) == 2
+    floor, watch.DISK_FLOOR = watch.DISK_FLOOR, 10**18
+    assert "空き容量" in watch.Watch(ROOT, 0, lambda: None).problem()
+    watch.DISK_FLOOR = floor
+    # 生成の失敗を、対処の分かる言葉にする
+    from voice_studio.worker_synth import explain
+    assert "GPUメモリ" in explain(RuntimeError("CUDA out of memory. Tried")) and "壊れて" in explain(EOFError("Ran out of input"))
+    assert "空き容量" in explain(OSError(28, "No space left on device")) and explain(ValueError("読み上げる文を入力してください。")).startswith("読み上げる")
+    assert "もう一度" in explain(KeyError("x"))
     # 台帳の控えと、壊れたときの復元
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         first = Store(Path(folder), guard=True)
