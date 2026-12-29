@@ -2,6 +2,7 @@
 
 使い方: python scripts/test_speech.py 保存先フォルダ [--numbers] [--raw] [--profile ID] [--seeds 99,7]
   --numbers  数字、記号、型番を含む文を使う
+  --mixed    日英が混ざる文と、数字の多い長い文章を使う
   --raw      検査と作り直しをせず、最初の生成結果をそのまま測る
   --profile  使用中の声ではなく、保存してある別の声を使う（版の比較用）
 """
@@ -105,6 +106,22 @@ More than 2,000,000 people live here.
 Dr. Smith will see you at 10:00.""".split("\n"),
 }
 
+# 日英が混ざる文と、数字の多い長い文章（--mixed）。
+MIXED = {
+    "ja": """GitHubにPushする前に、READMEを読み直してください。
+このアプリはWindows 11とPython 3.12で動きます。
+昨日YouTubeで、とても面白い動画を見つけました。
+Wi-Fiのパスワードは、受付で聞いてください。
+AIを使うと、作業の時間が半分になりました。
+Thank youと言われて、少しうれしくなりました。
+USBメモリを1本持ってきてください。
+打ち合わせは10月3日の14時からです。場所は本社の8階で、参加者は全部で15人です。前半の30分で去年の結果を振り返り、残りの1時間で来年の予算、およそ2,400万円の使い道を決めます。資料は3部ずつ印刷して、9時半までに届けてください。""".split("\n"),
+    "en": """We visited Kyoto and Osaka for 5 days in April.
+Ms. Tanaka will call you back at 4:45 p.m.
+The CPU runs at 3.4 GHz and has 8 GB of memory.
+The workshop starts at 9:30 a.m. on October 3rd. There will be 15 people, and it should take about 2.5 hours. The fee is $120, but students get 20% off. Please bring your own laptop, and come to room 802 on the 8th floor.""".split("\n"),
+}
+
 
 def group(text: str) -> str:
     return "疑問文" if text[-1] in "？?" else "短文" if len(text) < 18 else "長文" if len(text) > 100 else "ふつうの文"
@@ -131,7 +148,7 @@ def main() -> None:
     if given("--profile"):
         profile = next(p for p in store.profiles() if p["id"] == given("--profile"))
     path = lambda value: store.root / value if value else None  # noqa: E731
-    chosen = NUMBERS if "--numbers" in sys.argv else TEXTS
+    chosen = MIXED if "--mixed" in sys.argv else NUMBERS if "--numbers" in sys.argv else TEXTS
     for language, texts in chosen.items():
         voice = profile["voices"][language]
         pair = (path(voice["s1"]), path(voice["s2"]))

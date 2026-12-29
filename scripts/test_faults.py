@@ -111,6 +111,12 @@ try:
             failed.append(name); print("  FAIL", exc, flush=True)
 finally:
     manager.synth.stop()
-    shutil.rmtree(work, ignore_errors=True)  # このテストが作った複製だけを消す
+    for _ in range(20):  # このテストが作った複製だけを消す。止めた直後は、まだファイルが使用中のことがある
+        shutil.rmtree(work, ignore_errors=True)
+        if not work.exists():
+            break
+        time.sleep(1)
+    else:
+        print("複製を消せませんでした:", work.name)
 print("FAIL" if failed else "PASS", *failed)
 raise SystemExit(bool(failed))
