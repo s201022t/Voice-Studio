@@ -15,7 +15,7 @@ _MINUTES = {5: "ごふん", 8: "はっぷん"}
 _LETTERS = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "エー ビー シー ディー イー エフ ジー エイチ アイ ジェー ケー エル エム エヌ オー ピー キュー アール エス ティー ユー ブイ ダブリュー エックス ワイ ゼット".split()))
 # 母音を含んでいても、1文字ずつ読む略語。
 _SPELLED = set("AI API ATM CEO CIA CPU DIY DNA EU FAQ FBI GPU IBM ICU ID IOC IT KO OK OS PDCA PTA SOS UFO UI UK URL US USA USB UV UX WHO".split())
-_WORDS_JA = {"3D": "スリーディー", "2D": "ツーディー", "4K": "ヨンケー", "8K": "ハチケー", "4G": "フォージー", "5G": "ファイブジー", "OK": "オーケー"}
+_WORDS_JA = {"3D": "スリーディー", "2D": "ツーディー", "4K": "ヨンケー", "8K": "ハチケー", "4G": "フォージー", "5G": "ファイブジー", "OK": "オーケー", "README": "リードミー"}
 _UNITS_JA = {
     "km/h": "キロ", "kWh": "キロワットアワー", "km²": "平方キロメートル", "km2": "平方キロメートル", "m²": "平方メートル", "m2": "平方メートル", "m³": "立方メートル", "m3": "立方メートル",
     "km": "キロメートル", "cm": "センチ", "mm": "ミリ", "kg": "キログラム", "mg": "ミリグラム", "ml": "ミリリットル", "mL": "ミリリットル", "dB": "デシベル",
@@ -118,7 +118,7 @@ _JA = [
     (re.compile(r"(?<=\d)\s*[×✕]\s*(?=\d)"), "かける"),
     (re.compile(r"(?<=\d)\s*\+\s*(?=\d)"), "たす"),
     (re.compile(r"(?<=\d)\s*=\s*(?=\d)"), "は"),
-    (re.compile(r"(?<![A-Za-z0-9])(?:[23]D|[48]K|[45]G|OK)(?![A-Za-z0-9])"), lambda m: _WORDS_JA[m[0]]),
+    (re.compile(r"(?<![A-Za-z0-9])(?:[23]D|[48]K|[45]G|OK|README)(?![A-Za-z0-9])"), lambda m: _WORDS_JA[m[0]]),
     (re.compile(rf"(?<=\d)\s*({_UNIT_JA})(?![A-Za-z])"), lambda m: _UNITS_JA[m[1]]),
     (re.compile(r"(?<![\d.,])0(\d)(?=[年月日時分秒])"), r"\1"),
     (re.compile(r"(?<![\d.,])(\d+)分(?!の[〇一二三四五六七八九十\d]|割|咲)"), lambda m: _minutes(int(m[1]))),

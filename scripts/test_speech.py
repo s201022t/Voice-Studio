@@ -119,6 +119,7 @@ USBメモリを1本持ってきてください。
     "en": """We visited Kyoto and Osaka for 5 days in April.
 Ms. Tanaka will call you back at 4:45 p.m.
 The CPU runs at 3.4 GHz and has 8 GB of memory.
+Please read the README before you start.
 The workshop starts at 9:30 a.m. on October 3rd. There will be 15 people, and it should take about 2.5 hours. The fee is $120, but students get 20% off. Please bring your own laptop, and come to room 802 on the 8th floor.""".split("\n"),
 }
 

@@ -49,7 +49,7 @@ export function Training({ state, refresh }: { state: State; refresh: () => Prom
             <>
               {p.budget ? <progress max={p.budget} value={Math.min(p.budget, p.elapsed ?? 0)} aria-label="使った時間" /> : <progress aria-label="準備中" />}
               <p className="muted">
-                {p.tried ? `${p.tried}通りを試しました　${clock(p.elapsed ?? 0)} / 上限${clock(p.budget ?? 0)}` : "モデルを読み込んでいます"}
+                {p.tried && p.budget && (p.elapsed ?? 0) >= p.budget ? `${p.tried}通りを試しました。上限になったので、最後の確認をしています（15分ほど）` : p.tried ? `${p.tried}通りを試しました　${clock(p.elapsed ?? 0)} / 上限${clock(p.budget ?? 0)}` : "モデルを読み込んでいます"}
               </p>
               {p.best && Object.keys(p.best).length > 0 && (
                 <p className="muted">いまの最良　日本語 {p.best.ja?.toFixed(3) ?? "－"}　英語 {p.best.en?.toFixed(3) ?? "－"}（声の類似度）</p>
@@ -90,6 +90,7 @@ export function Training({ state, refresh }: { state: State; refresh: () => Prom
             <option value={120}>2時間</option>
             <option value={360}>6時間（就寝中など）</option>
           </select>
+          <span className="muted">このあと、最後の確認に15分ほどかかります</span>
         </label>
       )}
       {!running && missing > 0 && <p className="muted">あと{missing}文を採用すると学習できます。多いほど本人の声に近づきます。</p>}
